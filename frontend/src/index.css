@@ -1,0 +1,329 @@
+@import "tailwindcss";
+
+/* =========================================================
+ * MerchFlow 视觉设计系统：精密极简工业工作台
+ * 暖石膏底色 + 纸白面板 + 深碳墨字体 + 朱砂橙核心强调色
+ * ========================================================= */
+:root {
+  --bgCanvas: #f5f5f2;
+  --bgSidebar: #efefea;
+  --bgSurface: #ffffff;
+  --bgSubtle: #f7f7f4;
+  --borderLine: #e4e4de;
+  --textPrimary: #141413;
+  --textSecondary: #62625d;
+  --accentPrimary: #ea580c;
+  --accentHover: #c2410c;
+  --accentSoft: #fff4ed;
+  --statusSuccess: #15803d;
+  --statusDanger: #b91c1c;
+  --scrollbarThumb: #a8a8a0;
+  --scrollbarTrack: #efefea;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background-color: var(--bgCanvas);
+  color: var(--textPrimary);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.numTabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* =========================================================
+ * 原生模态 <dialog> 样式（严格遵循 Modern Web Guidance）
+ * 禁止无条件给 dialog 写 display；防背景滚动穿透
+ * ========================================================= */
+dialog.merchDialog {
+  padding: 0;
+  border: 1px solid var(--borderLine);
+  border-radius: 16px;
+  background: var(--bgSurface);
+  color: var(--textPrimary);
+  width: min(640px, calc(100vw - 2rem));
+  max-height: calc(100dvh - 3rem);
+  margin: auto;
+  box-shadow: 0 24px 60px rgba(20, 20, 19, 0.16);
+}
+
+dialog.merchDialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.merchDialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.merchDialog::backdrop {
+  background: rgba(20, 20, 19, 0.45);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* =========================================================
+ * 响应式语义数据表格（基于 @container 查询与 sticky 定位）
+ * ========================================================= */
+.tableWrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(560px, 72vh);
+  container-type: inline-size;
+  border: 1px solid var(--borderLine);
+  border-radius: 12px;
+  background: var(--bgSurface);
+}
+
+.merchTable {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  text-align: left;
+  font-size: 0.875rem;
+}
+
+.merchTable caption {
+  text-align: left;
+  padding: 0.875rem 1.25rem;
+  font-weight: 600;
+  color: var(--textSecondary);
+  border-bottom: 1px solid var(--borderLine);
+  background: var(--bgSurface);
+}
+
+.merchTable thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background: #fafaf8;
+}
+
+.merchTable thead th {
+  padding: 0.75rem 1rem;
+  font-weight: 600;
+  color: var(--textSecondary);
+  border-bottom: 1px solid var(--borderLine);
+  white-space: nowrap;
+}
+
+.merchTable tbody th {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  background: var(--bgSurface);
+  font-weight: 600;
+  padding: 0.875rem 1rem;
+  border-bottom: 1px solid var(--borderLine);
+}
+
+.merchTable tbody td {
+  padding: 0.875rem 1rem;
+  border-bottom: 1px solid var(--borderLine);
+  vertical-align: middle;
+}
+
+.merchTable tbody tr:hover th,
+.merchTable tbody tr:hover td {
+  background: #fcfcfb;
+}
+
+@container (width < 680px) {
+  .merchTable,
+  .merchTable thead,
+  .merchTable tbody,
+  .merchTable tr,
+  .merchTable th,
+  .merchTable td {
+    display: block;
+  }
+
+  .merchTable thead {
+    display: none;
+  }
+
+  .merchTable tbody tr {
+    margin: 0.75rem;
+    border: 1px solid var(--borderLine);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+
+  .merchTable tbody th {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+    background: var(--bgSubtle);
+  }
+
+  .merchTable tbody td {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+  }
+
+  .merchTable tbody td[data-label]::before {
+    content: attr(data-label) "：";
+    font-weight: 600;
+    color: var(--textSecondary);
+    flex-shrink: 0;
+  }
+}
+
+/* =========================================================
+ * 交互后表单校验（:user-invalid，避免加载时提前报红）
+ * ========================================================= */
+.merchFieldInput {
+  width: 100%;
+  border: 1px solid var(--borderLine);
+  border-radius: 10px;
+  padding: 0.55rem 0.75rem;
+  font-size: 0.875rem;
+  background: #ffffff;
+  color: var(--textPrimary);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.merchFieldInput:focus {
+  outline: none;
+  border-color: var(--accentPrimary);
+  box-shadow: 0 0 0 3px rgba(234, 88, 12, 0.12);
+}
+
+.merchFieldError {
+  display: none;
+  margin-top: 0.3rem;
+  font-size: 0.75rem;
+  color: var(--statusDanger);
+}
+
+.merchFieldInput:is(:user-invalid, .userInvalidFallback) {
+  border-color: var(--statusDanger);
+  background-color: #fef2f2;
+}
+
+.merchFieldInput:is(:user-invalid, .userInvalidFallback) + .merchFieldError {
+  display: block;
+}
+
+/* =========================================================
+ * 标准细滚动条样式（严格遵循 Modern Web Guidance）
+ * 确保滑块与轨道对比度 >= 3:1，并为旧版 WebKit 提供隔离降级
+ * ========================================================= */
+.merchScroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbarThumb) var(--scrollbarTrack);
+}
+
+@supports not (scrollbar-color: auto) {
+  .merchScroll {
+    scrollbar-width: auto;
+  }
+
+  .merchScroll::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  .merchScroll::-webkit-scrollbar-thumb {
+    background: var(--scrollbarThumb);
+    border-radius: 999px;
+  }
+
+  .merchScroll::-webkit-scrollbar-track {
+    background: var(--scrollbarTrack);
+  }
+}
+
+/* =========================================================
+ * 移动端 / 窄屏原生 <dialog> 侧滑导航抽屉
+ * 基于 scroll-snap-type + IntersectionObserver 实现平滑原生手势
+ * ========================================================= */
+dialog.navDrawer {
+  --drawer-width: min(272px, 82dvw, 100dvw - 24px);
+  --drawer-backdrop: 0;
+  inset: 0;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  overflow: visible;
+}
+
+dialog.navDrawer::backdrop {
+  background: rgba(20, 20, 19, 1);
+  opacity: calc(var(--drawer-backdrop) * 0.48);
+}
+
+.navDrawerScroller {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--drawer-width) 100%;
+  overflow-x: scroll;
+  overscroll-behavior: none;
+  scrollbar-width: none;
+  scroll-snap-type: x mandatory;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .navDrawerScroller {
+    scroll-behavior: smooth;
+  }
+}
+
+.navDrawerScroller::after {
+  content: "";
+  scroll-snap-align: end;
+  scroll-initial-target: nearest;
+}
+
+.navDrawerSheet {
+  display: flex;
+  flex-direction: column;
+  height: 100svh;
+  background: var(--bgSidebar);
+  color: var(--textPrimary);
+  overflow-y: auto;
+  scroll-snap-align: start;
+  border-right: 1px solid var(--borderLine);
+  box-shadow: 12px 0 36px rgba(20, 20, 19, 0.14);
+}
+
+@supports (animation-timeline: scroll()) {
+  dialog.navDrawer {
+    timeline-scope: --nav-drawer-fade;
+    animation: fadeNavDrawerBackdrop linear both;
+    animation-timeline: --nav-drawer-fade;
+  }
+
+  .navDrawerScroller {
+    scroll-timeline: --nav-drawer-fade x;
+  }
+
+  @property --drawer-backdrop {
+    syntax: "<number>";
+    inherits: true;
+    initial-value: 0;
+  }
+
+  @keyframes fadeNavDrawerBackdrop {
+    0% {
+      --drawer-backdrop: 1;
+    }
+    100% {
+      --drawer-backdrop: 0;
+    }
+  }
+}

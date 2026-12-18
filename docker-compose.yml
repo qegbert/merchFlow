@@ -1,0 +1,19 @@
+services:
+  merchflow:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: merchflow-app
+    ports:
+      - "8000:8000"
+    environment:
+      # 可选：指定主流厂商(deepseek/qwen/doubao/zhipu/moonshot/openai/gemini/claude)并填 API Key 即用
+      # 也支持启动后直接在 Web 控制台右上角「接入大模型 API Key」可视化配置
+      - MERCHFLOW_LLM_PROVIDER=${MERCHFLOW_LLM_PROVIDER:-}
+      - MERCHFLOW_LLM_API_KEY=${MERCHFLOW_LLM_API_KEY:-}
+      - MERCHFLOW_LLM_API_BASE=${MERCHFLOW_LLM_API_BASE:-}
+      - MERCHFLOW_LLM_MODEL=${MERCHFLOW_LLM_MODEL:-}
+      - MERCHFLOW_MAX_RENDER_CONCURRENCY=${MERCHFLOW_MAX_RENDER_CONCURRENCY:-2}
+    volumes:
+      - ./backend/data:/app/backend/data
+    restart: unless-stopped
