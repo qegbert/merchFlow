@@ -119,6 +119,8 @@ class AccountProfileResponse(BaseModel):
     dailyTarget: int
     timeSlots: list[str]
     cooldownHours: int
+    avatarUrl: str = ""
+    isDemo: int = 0
     enabled: int
     createdAt: datetime
 
@@ -172,8 +174,50 @@ class MatrixBatchGenerateRequest(BaseModel):
     countPerAccount: int = Field(default=2, ge=1, le=10)
     templateOverride: Literal["accountDefault", "hookTopBarV2", "cleanFullScreenV2", "beforeAfterSplitV2"] = "accountDefault"
     bgmTone: Literal["upbeat", "warm", "minimal"] = "upbeat"
+    bgmTrackId: str = Field(default="auto", max_length=48)
     enableAntiDupPerturb: bool = True
     useWinningGene: bool = True
+    fastPreview: bool = True
+
+
+class BgmTrackResponse(BaseModel):
+    """P1 真实带货 BGM 音频曲目响应"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    category: str
+    fileName: str
+    mediaUrl: str
+    durationSec: float
+    fileSizeKb: float
+    isDefault: int
+    createdAt: datetime
+
+
+class SceneTweakItem(BaseModel):
+    """单分镜局部微调项（改标题 / 改口播 / 改角标 / 换单幕镜头）"""
+
+    role: str = "demo"
+    headline: str = Field(..., min_length=1, max_length=60)
+    badgeText: str = Field(default="", max_length=20)
+    narration: str = Field(..., min_length=2, max_length=200)
+    clipId: str | None = None
+    durationSec: float = Field(default=3.2, ge=1.5, le=10.0)
+
+
+class VariantTweakRerenderRequest(BaseModel):
+    """P1/V3.1 审片室单条成片局部微调重渲请求（带乐观版本保护与已锁版本强制派生）"""
+
+    publishCaption: str | None = Field(default=None, max_length=300)
+    publishHashtags: list[str] | None = None
+    templateId: Literal["hookTopBarV2", "cleanFullScreenV2", "beforeAfterSplitV2"] | None = None
+    bgmTrackId: str | None = Field(default=None, max_length=48)
+    bgmTone: Literal["upbeat", "warm", "minimal"] | None = None
+    scenes: list[SceneTweakItem] | None = None
+    expectedVersion: int | None = Field(default=None, ge=1)
+    saveAsNewVersion: bool = False
     fastPreview: bool = True
 
 
@@ -228,6 +272,14 @@ class VideoVariantResponse(BaseModel):
     harnessTrace: list[dict] = Field(default_factory=list)
     reviewStatus: str
     reviewNote: str
+    parentVariantId: str | None = None
+    versionNumber: int = 1
+    experimentGroupId: str | None = None
+    experimentLabel: str = ""
+    experimentVariable: str = ""
+    lockedSpec: dict = Field(default_factory=dict)
+    contentDigest: str = ""
+    isDemo: int = 0
     createdAt: datetime
     updatedAt: datetime
 
@@ -275,27 +327,34 @@ class ScheduleExportResponse(BaseModel):
 
 
 class VideoPerformanceCreateRequest(BaseModel):
-    """单视频效果手动回填请求"""
+    """单视频效果手动回填请求（V3.1 支持明确区分无投放与缺消耗）"""
 
     videoVariantId: str
     recordedDate: str = ""
+    platform: str = Field(default="douyin", max_length=32)
+    accountId: str = Field(default="", max_length=32)
+    platformPostId: str = Field(default="", max_length=120)
     impressions: int = Field(default=0, ge=0)
     hookRetention3s: float = Field(default=0.0, ge=0.0, le=100.0)
     completionRate: float = Field(default=0.0, ge=0.0, le=100.0)
     clicks: int = Field(default=0, ge=0)
     orders: int = Field(default=0, ge=0)
     gmv: float = Field(default=0.0, ge=0.0)
-    adSpend: float = Field(default=0.0, ge=0.0)
+    adSpend: float | None = Field(default=0.0, ge=0.0)
+    spendMissing: bool = False
     sourceLabel: str = "手动回填"
 
 
 class VideoPerformanceResponse(BaseModel):
-    """单视频效果台账响应"""
+    """单视频效果台账响应（V3.1 新增严谨 roas 与原因标注）"""
 
     model_config = ConfigDict(from_attributes=True)
 
     id: str
     videoVariantId: str
+    platform: str = "douyin"
+    accountId: str = ""
+    platformPostId: str = ""
     recordedDate: str
     impressions: int
     hookRetention3s: float
@@ -304,18 +363,267 @@ class VideoPerformanceResponse(BaseModel):
     orders: int
     gmv: float
     adSpend: float
-    roi: float
+    spendMissing: int = 0
+    roas: float | None = None
+    roasReason: str = ""
+    roi: float = 0.0
     sourceLabel: str
+    importBatchId: str | None = None
+    matchEvidence: str = ""
+    isDemo: int = 0
+    isLegacy: int = 0
     createdAt: datetime
 
 
 class CsvReconcileResponse(BaseModel):
-    """平台原样 CSV 自动对账回流结果"""
+    """平台原样 CSV 自动对账回流结果（V3.1 严格模式兼顾旧接口兼容）"""
 
     totalRows: int
     matchedCount: int
+    duplicateCount: int = 0
+    manualRequiredCount: int = 0
+    invalidCount: int = 0
+    batchId: str | None = None
     unmatchedSamples: list[str]
     records: list[VideoPerformanceResponse]
+
+
+# ===================== V3.1 严谨 CSV 导入预览 / 确认 / 撤销模型 =====================
+
+
+class ImportRowPreviewItem(BaseModel):
+    """单行 CSV 预览解析详情"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    rowNumber: int
+    rawValues: dict
+    recordedDate: str
+    matchedVariantId: str | None
+    matchMethod: str
+    matchReason: str
+    candidateVariantIds: list[str]
+    rowStatus: str
+    parsedMetrics: dict
+    diffSummary: dict
+    errorDetail: str
+
+
+class ImportBatchPreviewResponse(BaseModel):
+    """CSV 导入预览回执（不改写任何经营数据）"""
+
+    batchId: str
+    status: str
+    platform: str
+    accountId: str
+    sourceLabel: str
+    isDemo: bool = False
+    totalRows: int
+    newCount: int
+    updateCount: int
+    duplicateCount: int
+    manualCount: int
+    invalidCount: int
+    summary: dict
+    rows: list[ImportRowPreviewItem]
+
+
+class ImportRowResolutionItem(BaseModel):
+    """人工对单条待核对或更新行的确认指令"""
+
+    rowId: str
+    action: Literal["commit", "skip"] = "commit"
+    selectedVariantId: str | None = None
+
+
+class ImportBatchCommitRequest(BaseModel):
+    """确认将预览批次写入正式经营台账"""
+
+    idempotencyKey: str = Field(default="", max_length=120)
+    allowUpdates: bool = True
+    resolutions: list[ImportRowResolutionItem] = Field(default_factory=list)
+
+
+class ImportBatchCommitResponse(BaseModel):
+    """批次确认写入审计回执"""
+
+    batchId: str
+    status: str
+    alreadyCommitted: bool = False
+    insertedCount: int
+    updatedCount: int
+    skippedCount: int
+    conflictBlockedCount: int
+    invalidBlockedCount: int
+    records: list[VideoPerformanceResponse]
+
+
+class ImportBatchUndoResponse(BaseModel):
+    """批次撤销回滚回执"""
+
+    batchId: str
+    status: str
+    deletedCount: int
+    restoredCount: int
+    conflictRows: list[dict]
+
+
+class ImportBatchSummaryItem(BaseModel):
+    """历史 CSV 导入批次摘要"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    platform: str
+    accountId: str
+    sourceLabel: str
+    status: str
+    totalRows: int
+    newCount: int
+    updateCount: int
+    duplicateCount: int
+    manualCount: int
+    invalidCount: int
+    summaryJson: dict
+    isDemo: int
+    createdAt: datetime
+    committedAt: datetime | None
+    undoneAt: datetime | None
+
+
+class AttributionSummaryMetricsResponse(BaseModel):
+    """V3.1 严谨经营聚合指标（总有效 GMV / 总有效消耗，隔离演示与无投放）"""
+
+    totalRecords: int
+    paidRecords: int
+    organicRecords: int
+    missingSpendRecords: int
+    totalGmv: float
+    paidGmv: float
+    totalAdSpend: float
+    aggregateRoas: float | None
+    aggregateRoasReason: str
+    totalOrders: int
+    totalImpressions: int
+    avgHook3s: float | None
+    demoRecordCount: int
+
+
+# ===================== V3.1 人工确认发布登记模型 =====================
+
+
+class PublicationConfirmRequest(BaseModel):
+    """人工或渠道发布后登记远端作品 ID"""
+
+    videoVariantId: str
+    accountId: str | None = None
+    platform: str = Field(default="douyin", max_length=32)
+    remotePostId: str = Field(default="", max_length=120)
+    publishedAt: str = Field(default="", max_length=32)
+    receiptNote: str = Field(default="", max_length=300)
+
+
+class PublicationRecordResponse(BaseModel):
+    """已确认发布作品台账"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    videoVariantId: str
+    accountId: str
+    platform: str
+    remotePostId: str
+    status: str
+    publishedAt: str
+    receiptNote: str
+    isDemo: int
+    createdAt: datetime
+
+
+# ===================== V3.1 离线演示会话 & 只换前 3 秒单变量实验模型 =====================
+
+
+class DemoStartResponse(BaseModel):
+    """离线 180 秒首片演示空间初始化结果"""
+
+    demoProductId: str
+    demoProductTitle: str
+    demoAccountId: str
+    demoAccountName: str
+    clipIds: list[str]
+    hookClipIds: list[str]
+    sampleCsvText: str
+    licenseNotice: str
+    isDemo: bool = True
+
+
+class ExperimentPreviewRequest(BaseModel):
+    """单变量对照实验预览请求（默认：只换前 3 秒开场镜头 A/B/C）"""
+
+    productId: str
+    accountId: str
+    name: str = Field(default="前3秒开场对照实验", max_length=160)
+    variableType: Literal["hookClipOnly"] = "hookClipOnly"
+    hookClipIds: list[str] = Field(default_factory=list)
+    templateId: Literal["hookTopBarV2", "cleanFullScreenV2", "beforeAfterSplitV2"] = "hookTopBarV2"
+    bgmTrackId: str | None = None
+    bgmTone: Literal["upbeat", "warm", "minimal"] = "upbeat"
+    voiceProvider: str = "offlineSynth"
+    seed: int = Field(default=2026, ge=1, le=999999)
+    fastPreview: bool = True
+
+
+class ExperimentPreviewResponse(BaseModel):
+    """单变量对照实验预览计划（生成前校验锁死项、素材缺口与费用）"""
+
+    productId: str
+    productTitle: str
+    accountId: str
+    accountName: str
+    variableType: str
+    plannedVariantCount: int
+    seed: int
+    estimatedCostCny: float
+    costBasis: str
+    missingHints: list[str]
+    lockedSpec: dict
+    variantsPlan: list[dict]
+    canProceed: bool
+
+
+class ExperimentCreateRequest(ExperimentPreviewRequest):
+    """确认生成单变量对照实验组"""
+
+    budgetCapCny: float = Field(default=5.0, ge=0.0, le=500.0)
+
+
+class ExperimentGroupResponse(BaseModel):
+    """单变量对照实验组生成结果"""
+
+    id: str
+    name: str
+    productId: str
+    accountId: str
+    variableType: str
+    seed: int
+    lockedSpec: dict
+    isDemo: int
+    variants: list[VideoVariantResponse]
+    createdAt: datetime
+
+
+class ExperimentReportResponse(BaseModel):
+    """单变量对照实验复盘观察报告"""
+
+    experimentId: str
+    name: str
+    variableType: str
+    windowLabel: str
+    isDemo: bool
+    caveats: list[str]
+    autoRecommendationEnabled: bool
+    variants: list[dict]
 
 
 class OpsCockpitResponse(BaseModel):

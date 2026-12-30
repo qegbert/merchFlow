@@ -1,7 +1,7 @@
 /** V2 页面 02：账号矩阵与人设资产（每个带货号独立绑定人设、任意语音厂商音色、V2 无遮挡版式与错峰时段） */
 
 import { useId, useRef, useState } from 'react'
-import { Clock, Edit3, Plus, Power, Trash2, Users, Volume2, X } from 'lucide-react'
+import { Camera, Clock, Edit3, Plus, Power, Trash2, Users, Volume2, X } from 'lucide-react'
 import type {
   AccountProfileItem,
   AccountSavePayload,
@@ -18,6 +18,7 @@ interface AccountMatrixViewProps {
   onUpdateAccount: (accountId: string, payload: AccountSavePayload) => void
   onToggleAccount: (accountId: string) => void
   onDeleteAccount: (accountId: string) => void
+  onUploadAvatar: (accountId: string, file: File) => void
   onOpenTtsHub: () => void
 }
 
@@ -30,9 +31,12 @@ export function AccountMatrixView({
   onUpdateAccount,
   onToggleAccount,
   onDeleteAccount,
+  onUploadAvatar,
   onOpenTtsHub,
 }: AccountMatrixViewProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)
+  const avatarInputRef = useRef<HTMLInputElement>(null)
+  const [avatarTargetAccId, setAvatarTargetAccId] = useState<string>('')
   const titleId = useId()
   const ttsProviders = ttsOverview?.providers ?? []
 
@@ -156,6 +160,21 @@ export function AccountMatrixView({
         </div>
       </div>
 
+      {/* 隐藏主播形象图上传控件 */}
+      <input
+        ref={avatarInputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0]
+          if (f && avatarTargetAccId) {
+            onUploadAvatar(avatarTargetAccId, f)
+            e.target.value = ''
+          }
+        }}
+      />
+
       {/* 账号卡片矩阵 */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {accounts.map((acc) => {
@@ -168,16 +187,56 @@ export function AccountMatrixView({
               }`}
             >
               <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-base font-bold text-[#141413]">{acc.name}</h3>
-                    <span className="rounded-full bg-[#fafaf8] px-2 py-0.5 text-[11px] font-medium text-[#62625d] border border-[#e4e4df]">
-                      {acc.niche}
+                <div className="flex min-w-0 items-start gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAvatarTargetAccId(acc.id)
+                      avatarInputRef.current?.click()
+                    }}
+                    title="点击上传/更换该账号专属主播参考形象图（供视频换人与对口型复刻）"
+                    className="group relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[#e4e4de] bg-[#fafaf8]"
+                  >
+                    {acc.avatarUrl ? (
+                      <img
+                        src={acc.avatarUrl}
+                        alt={acc.name}
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <Camera className="h-4 w-4 text-[#85857e] group-hover:text-[#ea580c]" />
+                    )}
+                    <span className="absolute inset-x-0 bottom-0 bg-black/60 py-0.5 text-center text-[9px] text-white opacity-0 transition group-hover:opacity-100">
+                      换形象
                     </span>
+                  </button>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-base font-bold text-[#141413]">{acc.name}</h3>
+                      <span className="rounded-full bg-[#fafaf8] px-2 py-0.5 text-[11px] font-medium text-[#62625d] border border-[#e4e4df]">
+                        {acc.niche}
+                      </span>
+                      {acc.avatarUrl ? (
+                        <span className="rounded-full bg-[#f0fdf4] px-2 py-0.5 text-[10px] font-semibold text-[#15803d]">
+                          已绑主播形象
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAvatarTargetAccId(acc.id)
+                            avatarInputRef.current?.click()
+                          }}
+                          className="rounded-full border border-dashed border-[#ea580c] px-2 py-0.5 text-[10px] font-semibold text-[#c2410c] hover:bg-[#fff4ed]"
+                        >
+                          + 传主播形象图
+                        </button>
+                      )}
+                    </div>
+                    <p className="mt-1.5 text-xs leading-relaxed text-[#62625d]">
+                      人设口吻：{acc.personaPrompt}
+                    </p>
                   </div>
-                  <p className="mt-1.5 text-xs leading-relaxed text-[#62625d]">
-                    人设口吻：{acc.personaPrompt}
-                  </p>
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1">

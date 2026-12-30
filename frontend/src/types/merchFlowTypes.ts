@@ -20,6 +20,7 @@ export interface ProductItem {
   aiScore: number
   sellingPoints: string[]
   status: string
+  isDemo?: number
   createdAt: string
 }
 

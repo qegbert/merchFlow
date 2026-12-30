@@ -1,10 +1,14 @@
 """V2 核心服务：带货账号矩阵与专属人设/语音/黄金时段管理"""
 
+from pathlib import Path
+import uuid
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.models.entities import AccountProfile
 from app.models.v2Schemas import AccountCreateRequest
+from app.services.assetLibrary import ALLOWED_IMAGE_EXTS
 
 
 # 首次启动默认预置 3 个真实电商带货矩阵账号（差异化人设、语音与错峰时段）
@@ -128,3 +132,33 @@ def deleteAccount(db: Session, accountId: str) -> bool:
     db.delete(acc)
     db.commit()
     return True
+
+
+def uploadAccountAvatar(
+    db: Session,
+    accountId: str,
+    originalFilename: str,
+    contentBytes: bytes,
+) -> AccountProfile:
+    """P2：上传并绑定账号专属主播参考形象图（JPG/PNG/WEBP）"""
+    acc = db.get(AccountProfile, accountId)
+    if not acc:
+        raise ValueError(f"账号不存在: {accountId}")
+    ext = Path(originalFilename).suffix.lower()
+    if ext not in ALLOWED_IMAGE_EXTS:
+        raise ValueError("主播形象图仅支持 JPG / PNG / WEBP 格式")
+
+    settings.ensureDirectories()
+    avatarDir = settings.mediaDir / "avatars"
+    avatarDir.mkdir(parents=True, exist_ok=True)
+    storedName = f"{accountId}_{uuid.uuid4().hex[:8]}{ext}"
+    targetPath = avatarDir / storedName
+    targetPath.write_bytes(contentBytes)
+
+    if acc.avatarPath and Path(acc.avatarPath).exists():
+        Path(acc.avatarPath).unlink(missing_ok=True)
+    acc.avatarPath = str(targetPath)
+    acc.avatarUrl = f"/media/avatars/{storedName}"
+    db.commit()
+    db.refresh(acc)
+    return acc

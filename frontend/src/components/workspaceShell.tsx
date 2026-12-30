@@ -13,19 +13,24 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   PlaySquare,
+  Search,
+  Settings2,
   ShieldCheck,
   Terminal,
   Users,
   X,
 } from 'lucide-react'
+import type { FeatureFlags } from '../types/toolConfigTypes'
 
 export type NavRouteId =
   | 'cockpit'
+  | 'discovery'
   | 'campaigns'
   | 'review'
   | 'calendar'
   | 'attribution'
   | 'accounts'
+  | 'settings'
   | 'harnessLoop'
   | 'harnessEval'
   | 'harnessMcp'
@@ -51,7 +56,9 @@ interface WorkspaceShellProps {
     activeRendering: number
     needsAttention: number
     evalRunsCount: number
+    customToolsCount?: number
   }
+  featureFlags?: FeatureFlags
   modelStatus: {
     llmActive: boolean
     llmLabel: string
@@ -61,22 +68,25 @@ interface WorkspaceShellProps {
   }
   onOpenAiHub: (tab: 'llm' | 'tts' | 'video') => void
   topActions?: ReactNode
+  demoBanner?: ReactNode
   children: ReactNode
 }
 
 const GROUP_TITLES: Record<'ops' | 'assets' | 'harness', string> = {
-  ops: '日常带货运营',
-  assets: '矩阵与资产',
-  harness: 'Agent Harness 基座',
+  ops: '日常带货主流程',
+  assets: '矩阵资产与扩展',
+  harness: '高级工程与评测',
 }
 
 export function WorkspaceShell({
   activeRoute,
   onSelectRoute,
   counts,
+  featureFlags,
   modelStatus,
   onOpenAiHub,
   topActions,
+  demoBanner,
   children,
 }: WorkspaceShellProps) {
   const [collapsed, setCollapsed] = useState<boolean>(() => {
@@ -181,6 +191,13 @@ export function WorkspaceShell({
       icon: LayoutDashboard,
     },
     {
+      id: 'discovery',
+      label: 'AI 爆品调研',
+      subtitle: '博查/Tavily 联网搜索爆品频次与消费者痛点统计，一键导入单品池',
+      group: 'assets',
+      icon: Search,
+    },
+    {
       id: 'campaigns',
       label: '素材与混剪车间',
       subtitle: '单品项目、参考爆款 ASR 拆解、5 桶镜头库与矩阵批量出片',
@@ -221,6 +238,14 @@ export function WorkspaceShell({
       badge: counts.accountsCount,
     },
     {
+      id: 'settings',
+      label: '配置与工具中心',
+      subtitle: '环境一键诊断、6 大内置工具、自由注册自定义 Webhook/API 工具与模块开关',
+      group: 'assets',
+      icon: Settings2,
+      badge: counts.customToolsCount,
+    },
+    {
       id: 'harnessLoop',
       label: '质检与自愈',
       subtitle: '7 维 FFmpeg + 多模态视觉质检台账与自动修复重渲轨迹',
@@ -240,11 +265,17 @@ export function WorkspaceShell({
     {
       id: 'harnessMcp',
       label: 'CLI 与 MCP',
-      subtitle: '14 个标准 Agent 工具在线演练与 Claude Code / Cursor 接入配置',
+      subtitle: '18 个标准 Agent 工具（含用户自定义工具）在线演练与外部 Agent 接入',
       group: 'harness',
       icon: Terminal,
     },
   ]
+
+  const visibleRoutes = routes.filter((r) => {
+    if (r.id === 'discovery' && featureFlags?.enableDiscovery === false) return false
+    if (r.group === 'harness' && featureFlags?.enableHarnessLab === false) return false
+    return true
+  })
 
   const currentMeta = routes.find((r) => r.id === activeRoute) ?? routes[0]
   const groupedOrder: Array<'ops' | 'assets' | 'harness'> = ['ops', 'assets', 'harness']
@@ -268,7 +299,7 @@ export function WorkspaceShell({
                   MerchFlow
                 </span>
                 <span className="rounded bg-[#fff4ed] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#c2410c]">
-                  V3.0
+                  V3.1
                 </span>
               </div>
               <div className="truncate text-[10px] text-[#62625d]">电商矩阵 · Agent Harness</div>
@@ -291,7 +322,8 @@ export function WorkspaceShell({
       {/* 分组导航列表 */}
       <nav aria-label="主工作台导航" className="merchScroll flex-1 space-y-5 overflow-y-auto px-2.5 py-4">
         {groupedOrder.map((groupKey) => {
-          const items = routes.filter((r) => r.group === groupKey)
+          const items = visibleRoutes.filter((r) => r.group === groupKey)
+          if (items.length === 0) return null
           return (
             <div key={groupKey}>
               {!isCompact && (
@@ -534,6 +566,11 @@ export function WorkspaceShell({
                 <h1 className="truncate text-sm font-bold text-[#141413] sm:text-base">
                   {currentMeta.label}
                 </h1>
+                {featureFlags?.enableOfflineOnlyMode && (
+                  <span className="inline-flex shrink-0 items-center rounded-full bg-[#141413] px-2 py-0.5 text-[10px] font-semibold text-[#fb923c]">
+                    纯离线隐私模式
+                  </span>
+                )}
                 {counts.activeRendering > 0 && (
                   <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#fff4ed] px-2 py-0.5 text-[11px] font-semibold text-[#c2410c]">
                     <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#ea580c]" />
@@ -549,6 +586,8 @@ export function WorkspaceShell({
 
           <div className="flex shrink-0 items-center gap-2">{topActions}</div>
         </header>
+
+        {demoBanner}
 
         <main className="merchScroll flex-1 overflow-y-auto px-4 py-5 sm:px-6">
           <div className="mx-auto w-full max-w-[1600px]">{children}</div>

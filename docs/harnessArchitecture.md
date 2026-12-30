@@ -10,15 +10,15 @@
 ```mermaid
 flowchart TB
     subgraph Drivers["外部调用方与控制面"]
-        Web["Web 运营与 Harness 控制台<br/>01~06 航道（React 19 + Tailwind v4）"]
+        Web["Web 运营与 Harness 控制台<br/>可折叠分组侧边栏（React 19 + Tailwind v4）"]
         CLI["merchflow CLI<br/>（支持 --json 机器输出）"]
         Agent["外部 AI Agent<br/>（Claude Code / Cursor / Antigravity）"]
     end
 
     subgraph Harness["V3.0 Agent Harness 核心基座 (app/harness/)"]
-        MCP["MCP Server<br/>标准 JSON-RPC 2.0（stdio + HTTP）<br/>12 个工具 · 3 个资源"]
+        MCP["MCP Server<br/>标准 JSON-RPC 2.0（stdio + HTTP）<br/>18 个工具 · 3 个资源"]
         Loop["Generate → Verify → Repair<br/>自动诊断与失败自愈闭环"]
-        Verifier["6 维确定性 Verifier<br/>ffprobe / blackdetect / freezedetect /<br/>volumedetect / 广告法词库 / Hash防重"]
+        Verifier["7 维确定性与多模态 Verifier<br/>ffprobe / blackdetect / freezedetect /<br/>volumedetect / 广告法 / Hash防重 / VLM+CV"]
         Eval["多模型 Eval Harness<br/>横向对比 Pass@1 / 耗时 / 成本 / 样片<br/>自动输出 Markdown 报告"]
     end
 
@@ -69,11 +69,11 @@ flowchart TB
 ```mermaid
 stateDiagram-v2
     [*] --> RenderV2: 生成 / 编译 V2 无遮挡成片
-    RenderV2 --> Verify6Dim: 执行 6 维确定性 Verifier
-    Verify6Dim --> Passed: passed=true 且 score>=阈值 (Round 0)
-    Verify6Dim --> Repaired: passed=true 且 score>=阈值 (Round >= 1)
-    Verify6Dim --> Diagnose: 未通过且未达最大自愈轮数
-    Verify6Dim --> NeedsAttention: 达到最大自愈轮数仍未达标
+    RenderV2 --> Verify7Dim: 执行 7 维确定性与多模态 Verifier
+    Verify7Dim --> Passed: passed=true 且 score>=阈值 (Round 0)
+    Verify7Dim --> Repaired: passed=true 且 score>=阈值 (Round >= 1)
+    Verify7Dim --> Diagnose: 未通过且未达最大自愈轮数
+    Verify7Dim --> NeedsAttention: 达到最大自愈轮数仍未达标
     Diagnose --> RepairPlan: 生成精准修复动作
     RepairPlan --> RenderV2: 写回 DSL/镜头/微扰动参数并重渲
     Passed --> [*]
@@ -99,7 +99,7 @@ stateDiagram-v2
 - **stdio 模式**：`merchflow mcp` 或 `.venv/bin/python -m app.harness.cli mcp`，可直接填入 Claude Code / Cursor / Antigravity 的 `mcpServers` 配置；
 - **HTTP JSON-RPC 模式**：`POST /api/harness/mcp`，配套 `GET /api/harness/mcp/tools` 自动生成客户端配置 JSON，并可在 Web 控制台「06 Harness 质检与评测」在线演练台直接调用。
 
-### 3.2 已暴露的 14 个标准 Agent 工具
+### 3.2 已暴露的 18 个标准 Agent 工具
 | 工具名 | 能力说明 |
 | :--- | :--- |
 | `merchflow_overview` | 查询作战台缺口、AI 模型激活状态、FFmpeg 能力与 Harness 质检总览 |
@@ -116,6 +116,10 @@ stateDiagram-v2
 | `merchflow_schedule_and_export` | 一键智能错峰排期填槽并按日期/账号目录导出发布包 |
 | `merchflow_run_eval` | 运行单商品多模型自动化对比评测并返回结构化排名与 Markdown 报告 |
 | `merchflow_run_eval_suite` | 运行多商品批量 Eval Suite，聚合跨商品 Pass@1、P50/P95 耗时、评分标准差与总成本 |
+| `merchflow_character_swap` | 执行视频角色替换与主播形象复刻（支持百炼 Wan-Animate / 可灵 / Fal.ai / 本地 ComfyUI 锁商品工作流 / 免 Key 本地主播复刻）并自动归入 5 桶 |
+| `merchflow_discover_trends` | 执行 AI 联网搜索爆品与消费者痛点交叉统计（支持博查 Bocha / Tavily / Serper / SearXNG 及公开语料离线统计） |
+| `merchflow_list_custom_tools` | 列出用户在「配置与工具中心」自由注册并允许 MCP 暴露的自定义外部工具 |
+| `merchflow_invoke_custom_tool` | 按 `toolKey` 注入变量调用用户自由配置的自定义 Webhook / HTTP API 工具（支持 `dryRun` 演练） |
 
 ---
 
@@ -134,3 +138,7 @@ stateDiagram-v2
 
 - **爆款参考视频一键 ASR 拆解（`backend/app/providers/asrProvider.py`）**：自动复用 AI 中心已配密钥（硅基流动 `SenseVoiceSmall` / OpenAI `whisper-1` / 自定义兼容端点 / 本机 Whisper CLI），一键完成 FFmpeg 抽 16kHz 音轨 → 语音转文字 → 4 段带货结构拆解 + 同步 FFmpeg 切镜归入 5 桶镜头库。
 - **单视频归因 → 爆款基因自动反哺（`reviewAndSchedule.py` & `bucketStudio.py`）**：联表聚合 `VideoPerformance` × `VideoVariant` × `AccountProfile`，实时计算最优版式、最优音色、账号转化与高停留 Hook TOP 榜，在下一批矩阵出片（`useWinningGene=true`）时自动注入优势版式与高停留开场钩子。
+- **真实运营三大进阶闭环（P1 ~ P3）**：
+  - **P1 真实 BGM 曲库 + 局部微调重渲 + 排期一键下载 ZIP**：支持上传 MP3/WAV/M4A 真实带货 BGM 并由 FFmpeg `sidechaincompress` 闪避混音；审片室支持直接修改单分镜标题/口播、替换单个镜头、切换版式与 BGM 后局部重渲；排期日历支持浏览器一键打包下载 ZIP 发布包及单条一键复制文案标签。
+  - **P2 账号专属主播形象图 + 视频角色替换复刻**：每个账号可上传独立主播形象图；支持阿里云百炼 Wan-Animate、可灵、Fal.ai、本地 ComfyUI（`SAM 2 PersonMask - ProductMask + Wan2.1-VACE` 锁商品模板）与免 Key 本地主播复刻引擎，成片自动入桶。
+  - **P3 AI 联网搜索爆品与消费者痛点交叉统计 Agent**：接入博查 Bocha / Tavily / Serper / SearXNG 联网搜索与公开语料离线统计，聚合高频痛点与带货钩子，并支持一键采纳写入选品池及参考拆解。

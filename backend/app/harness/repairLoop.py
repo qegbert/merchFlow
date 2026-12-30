@@ -34,6 +34,7 @@ from app.models.entities import (
     VideoVariant,
 )
 from app.providers.llmProvider import llmRouter
+from app.services.bgmLibrary import resolveBgmTrackPath
 from app.services.renderEngineV2 import compileV2MatrixVideo, executeV2RenderPlan
 from app.services.viralLab import sanitizeComplianceText
 
@@ -390,6 +391,8 @@ def _renderVariantOnceSync(
     bgmTone: str,
     perturb: dict,
     fastPreview: bool,
+    bgmTrackPath: Path | None = None,
+    bgmTrackLabel: str = "",
 ) -> tuple[V2CompiledPlanResult, int, dict]:
     """执行一次完整的 V2 编译与 FFmpeg 渲染（独立封装便于在自愈循环中复用）"""
     workDir = settings.mediaDir / "temp" / f"{variantId}_{uuid.uuid4().hex[:6]}"
@@ -409,6 +412,8 @@ def _renderVariantOnceSync(
             ttsVoice=ttsVoice,
             ttsDesignPrompt=ttsDesignPrompt,
             bgmTone=bgmTone,
+            bgmTrackPath=bgmTrackPath,
+            bgmTrackLabel=bgmTrackLabel,
             perturbConfig=perturb,
             fastPreview=fastPreview,
         )
@@ -548,6 +553,9 @@ async def runHarnessClosedLoop(
             ttsProv = activeTtsOverride or account.ttsProviderId
             ttsMod = ttsModelOverride or account.ttsModel
             ttsVoi = ttsVoiceOverride or account.ttsVoice
+            perturbMap = dict(variant.perturbConfig or {})
+            bgmTrackPath, bgmTrackLabel = resolveBgmTrackPath(db, perturbMap.get("bgmTrackId"))
+            effBgmTone = str(perturbMap.get("bgmTone") or bgmTone)
             planRes, renderMs, qc = await asyncio.to_thread(
                 _renderVariantOnceSync,
                 variant.id,
@@ -559,9 +567,11 @@ async def runHarnessClosedLoop(
                 ttsMod,
                 ttsVoi,
                 account.ttsDesignPrompt,
-                bgmTone,
-                dict(variant.perturbConfig or {}),
+                effBgmTone,
+                perturbMap,
                 fastPreview,
+                bgmTrackPath,
+                bgmTrackLabel,
             )
             variant.ffmpegCommand = planRes.commandDisplay
             variant.durationMs = renderMs

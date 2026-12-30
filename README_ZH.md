@@ -1,36 +1,105 @@
-# MerchFlow V3.0（Commerce Video Agent Harness · 电商带货矩阵运营与评测基座）
+# MerchFlow
 
-> **开源多账号 AI 电商矩阵运营平台 + Agent Harness · Generate→Verify→Repair 自动自愈闭环 · 标准 CLI & MCP Server · 多模型 Eval 评测基座**
+用自己的商品素材制作带货短视频。你可以只换开头的 3 秒画面，批量生成对照版本，逐条审核，再把发布后的播放和成交数据对应到具体视频。
 
-[English README](./README.md) | [V3.0 Agent Harness 架构文档](./docs/harnessArchitecture.md) | [V2.0 运营级重构原型文档](./docs/operationsRedesignPrototype.md)
+[English](./README.md) · [质检、评测与 MCP](./docs/harnessArchitecture.md) · [MIT 许可证](./LICENSE)
 
-**MerchFlow V3.0** 将真实多账号电商矩阵运营与 **Agent Harness Engineering** 深度融合，提供 6 航道完整工程闭环：
+## 快速启动
 
-`01 今日作战台` → `02 账号矩阵` → `03 单品 5 桶混剪车间` → `04 键盘高速审片与错峰排期` → `05 爆款复盘与一键追裂` → `06 Harness 质检自愈、Eval 评测与 MCP 接入台`
+安装 Docker 和 Docker Compose，在终端运行以下命令。首次构建需要联网下载依赖。
 
----
+```bash
+git clone https://github.com/qegbert/merchFlow.git
+cd merchFlow
+docker compose up --build
+```
 
-## 核心工程与运营亮点
+打开 [控制台](http://127.0.0.1:8000) · [健康检查](http://127.0.0.1:8000/health) · [API 文档](http://127.0.0.1:8000/docs)
 
-1. **多厂商 AI 模型与语音/视频中心（AI Hub）**
-   - **文本大模型（10 厂商即填 Key 即用）**：DeepSeek、通义千问 Qwen、豆包 Doubao、智谱 GLM、Kimi、硅基流动、OpenAI、Google Gemini、Anthropic Claude 与自定义/Ollama。
-   - **多厂商语音合成（TTS Hub，6 厂商平等可插拔）**：小米 MiMo-TTS（支持预置音色、`voicedesign` 音色设计、`voiceclone` 声音克隆）、OpenAI TTS、硅基流动 CosyVoice、MiniMax 海螺语音、免费 Edge-TTS、以及自定义 OpenAI `/v1/audio/speech` 兼容 / 本地 GPT-SoVITS，均支持一键试听。
-   - **多厂商视频大模型（Video Gen Hub，7 厂商文生/图生视频直入分桶）**：火山引擎豆包 Seedance、阿里通义万相 Wan、智谱清言 CogVideoX、MiniMax 海螺视频、可灵 Kling AI、硅基流动 Wan2.1 与自定义兼容 / 本地 ComfyUI。
-2. **账号矩阵与人设隔离底座**
-   - 每个带货账号独立绑定专属口吻 Prompt、任意语音厂商与音色、默认 V2 全屏无遮挡版式、每日目标条数、错峰黄金时段与 24 小时同品防撞车冷却期。
-3. **5 槽位分桶镜头库 + 长原片 FFmpeg 自动切镜 + 去重混剪矩阵**
-   - 按 `01 黄金3秒开场 / 02 痛点场景 / 03 核心实测 / 04 细节特写 / 05 转化收尾` 5 桶管理实拍素材，支持上传长实拍视频由 FFmpeg 自动按场景切镜拆条入桶；
-   - 矩阵出片时自动执行镜头 Hash 全局排重 + 微变速 + 微缩放裁切 + 微调色去重扰动，采用全屏无遮挡真带货版式（`hookTopBarV2` / `cleanFullScreenV2` / `beforeAfterSplitV2`）与粗描边逐句动态卡点字幕。
-4. **键盘高速审片室 & 账号错峰排期导出**
-   - 审片室支持 `↑/↓` 切换、`A` 过审、`R` 打回标因、`D` 淘汰；仅过审视频进入未来 7 天错峰排期日历，支持「一键智能错峰填槽」并按 `日期/账号名/时段_对账码` 分目录打包导出 MP4、封面与即拷发布文案。
-5. **单视频真实归因对账与「一键追裂爆款」**
-   - 原样拖拽导入百应/千川/创作者中心 CSV 报表，系统按对账短码 `MF-XXXX` 或标题自动精准匹配回具体 Video ID；跑出高 ROI 爆款视频后，点一下「一键追裂」即锁定原开场镜头与高停留钩子批量产出衍生去重版。
-6. **V3.0 Agent Harness 全套工程护栏（A + B + C）**
-   - **A. `Generate → Verify → Repair` 确定性质检与自动自愈闭环**：基于真机 `ffprobe`、`blackdetect`、`freezedetect`、`volumedetect`、广告法词库与矩阵 Hash 查重执行 6 维打分；未达标自动诊断并改写文案/轮换镜头/调整扰动后重渲，全程记录可回放轨迹；
-   - **B. 标准 `merchflow` CLI + MCP Server（stdio & HTTP JSON-RPC 2.0）**：内置 12 个电商带货 Agent 工具与 3 个只读资源，Claude Code / Cursor / 任意外部 Agent 一行配置即可直接驱动全链路；
-   - **C. 多模型自动化评测基座（Eval Harness）**：固定同款商品与 5 桶素材，真机横向评测不同「文本 × 语音 × 版式」组合的 `Pass@1`、自愈后通过率、耗时、透明成本估算与实测样片，一键导出 Markdown 评测报告。
+Compose 将数据库和媒体保存在 `backend/data/`，端口默认绑定本机 `127.0.0.1:8000:8000`。升级前请备份该目录。可复制 `.env.example` 为 `.env` 自定义启动环境变量。
 
----
+## 第一次使用
+
+**V3.1 开发版**包含下列试做、对照实验和分批对账功能。如果当前版本没有「试做一条」，可直接从商品池选择商品，添加账号和素材，在混剪车间批量生成，再到审片室审核。
+
+1. 在「今日作战台」点击 **试做一条**。这一步会准备保温杯演示商品、账号和三个开头素材。演示记录默认不计入正式归因汇总。
+2. 在混剪车间找到 **只换前 3 秒开头**，选择演示账号和 **本地离线音轨**。安装完成后，这条体验路径无需模型 API Key。
+3. 点击 **预览对照计划与预计费用**，检查会变化的镜头和保持不变的内容，再生成最多三个版本。
+4. 在审片室用 ↑ / ↓ 切换，按 A 通过、R 打回、D 淘汰。可以改一句台词、换镜头、版式或背景音乐后重渲。已排期或登记发布的版本修改后会派生新版本。
+5. 把过审视频加入排期，下载 ZIP 发布包。解压核对视频、封面和文案，在目标平台发布后登记作品 ID。**下载 ZIP 不会自动发布视频。**
+
+## 换成自己的商品
+
+| 环节 | 操作 |
+| --- | --- |
+| 选品 | 用已有商品资料建档，或通过 AI 爆品调研整理候选商品。离线结果来自内置语料，获取在线结果需配置搜索服务。 |
+| 账号 | 分别设置口吻、音色、主播图、版式和发布时间。 |
+| 素材 | 上传长视频自动切镜，按开场、痛点、实测、细节、收尾五类检查分组。可从参考视频转写口播，上传 MP3、WAV 或 M4A 配乐。 |
+| 主播 | 本地模式将主播图和音轨合成为动态画面。视频换人需配置对应服务或工作流。仅使用有权处理的肖像、声音和素材。 |
+| 质检 | 检查黑帧、静帧、音量、文案和重复镜头，查看修复记录。发布前人工核对商品事实、字幕和画面。 |
+
+## 导入发布数据
+
+从 ZIP 中取出 `attribution_template.csv`，按天填入数据。下面两行演示同一天的两条视频，实际导入时请换成自己的对账码。
+
+```csv
+统计日期,视频ID,对账码,视频标题,播放量,3秒留存,完播率,点击量,订单数,成交金额,广告消耗
+2026-01-10,,MF-A123,A,2000,45%,25%,180,10,800,200
+2026-01-10,,MF-B456,B,1500,40%,20%,120,2,100,100
+```
+
+在归因页选择平台和账号，先预览新增、重复、修订和异常行，再确认写入。仅有标题或视频 ID 与对账码冲突时需人工核对。误导入可在批次历史中撤销，注意检查后续修订冲突。
+
+上例汇总 ROAS 为 `(800 + 100) / (200 + 100) = 3.00`。消耗为零表示无投放，空白表示缺少数据，两者都不计入付费 ROAS。
+
+## 统一配置与自由工具扩展
+
+在左侧 **配置与工具中心** 可一站式管理全部工具与运行参数（保存后实时生效，无需重启）：
+
+- **本机环境诊断**：一键检查 `ffmpeg`、`ffprobe`、中文字体、本机 `whisper` 与磁盘余量，并支持导出/导入脱敏配置 JSON（绝不导出明文密钥）。
+- **内置 6 大工具自由插拔**：文本大模型（DeepSeek / Qwen / OpenAI 等 10 厂商）、语音合成（MiMo / CosyVoice / Edge 等 6 厂商）、视频生成（Seedance / Wan 等 7 厂商）、独立 ASR 语音转写（硅基流动 / OpenAI / Groq / 自定义 Faster-Whisper / 本机 Whisper CLI）、视频换人引擎与 AI 联网搜索引擎。
+- **自由配置自定义工具**：内置飞书/钉钉/企业微信机器人、n8n 自动化与自定义 REST HTTP API 模板，支持请求头敏感值脱敏、变量模板插值、Dry-Run 演练、在线发送测试、审片过审/排期导出事件自动触发，以及一键暴露给外部 MCP Agent 调用。
+- **运行参数与模块开关**：自定义媒体工具路径、默认画质/帧率、质检及格线与自愈轮数、预算上限、按需隐藏扩展模块，并支持一键切换 **纯离线隐私模式**（禁止全部外部云端请求）。
+
+也可以在启动前通过 `.env` 或环境变量配置，参考 `.env.example`：
+
+```bash
+export MERCHFLOW_LLM_PROVIDER=deepseek
+export MERCHFLOW_LLM_API_KEY="replace-with-your-key"
+```
+
+## 本地开发与测试
+
+需要 Python 3.11+、uv、Node.js 22、npm、FFmpeg、ffprobe 和中文字体。在仓库根目录运行 `./scripts/startLocal.sh` 可启动单服务。脚本仅在缺少 `frontend/dist` 时构建前端。已有构建时，更新前端后请重新构建。
+
+热更新开发时，在仓库根目录打开两个终端，分别执行以下命令。
+
+```bash
+cd backend
+uv venv .venv
+uv pip install --python .venv/bin/python -e ".[dev]"
+.venv/bin/uvicorn app.main:app --reload --port 8000
+```
+
+```bash
+cd frontend
+npm ci
+npm run dev
+```
+
+访问 [开发控制台](http://localhost:5173)。端到端测试会访问静态首页，请在安装上述依赖后，从仓库根目录先构建前端再运行测试。建议使用独立测试副本，测试会写入数据并渲染媒体。
+
+```bash
+(cd frontend && npm run build)
+(cd backend && .venv/bin/pytest -v)
+(cd backend && .venv/bin/merchflow --help)
+```
+
+## CLI、MCP 与评测
+
+安装后端依赖后，在仓库根目录用 `backend/.venv/bin/merchflow status` 查看运行状态。接入 MCP 客户端时，将命令设为该可执行文件的绝对路径，参数填 `mcp`，通过 stdio 通信。HTTP 入口为 `POST /api/harness/mcp`。
+
+在评测页用同一组商品和镜头比较文本模型、语音和版式，结合首次通过率、修复后通过率、耗时、估算费用和实际样片选型。详见 [Harness 架构](./docs/harnessArchitecture.md)。
 
 ## 渲染性能基准实测（Apple Silicon · FFmpeg 8.1.2）
 
@@ -41,64 +110,4 @@
 | 极速预览（540p） | `540x960` | 24fps | `0.49s` | `0.81s` | `10.67s` | `477.5 KB` |
 | 高清成片（1080p） | `1080x1920` | 30fps | `0.58s` | `2.31s` | `10.65s` | `890.4 KB` |
 
----
-
-## 3 分钟快速启动
-
-### 方式一：Docker Compose 一键运行（推荐）
-
-```bash
-docker compose up --build
-```
-
-启动后直接访问 `http://localhost:8000`。
-
-### 方式二：本地单服务一键启动
-
-```bash
-./scripts/startLocal.sh
-```
-
-启动后访问 `http://127.0.0.1:8000`。
-
-### 方式三：前后端热重载开发联调
-
-前置依赖：`Python 3.11+`（推荐 `uv`）、`Node.js 20+`、`ffmpeg` 与 `ffprobe`。
-
-```bash
-# 1. 启动 Python FastAPI 后端
-cd backend
-uv venv .venv
-uv pip install --python .venv/bin/python -e ".[dev]"
-.venv/bin/uvicorn app.main:app --reload --port 8000
-
-# 2. 启动前端 Web 控制台
-cd ../frontend
-npm install
-npm run dev
-```
-
-打开浏览器访问 `http://localhost:5173`。
-
-### 接入主流大模型（只需填 API Key 即用）
-
-- **方式 A（推荐，控制台可视化配置）**：启动后点击页面右上角 **「接入大模型 API Key」**，选择 **DeepSeek / 通义千问 Qwen / 豆包 Doubao / 智谱 GLM / Kimi / 硅基流动 / OpenAI / Google Gemini / Anthropic Claude / 自定义**，粘贴 API Key 即可一键测试连通性并实时生效（无需填写 Base URL，也无需重启服务）。
-- **方式 B（环境变量配置）**：只需指定厂商代号与 API Key：
-
-```bash
-export MERCHFLOW_LLM_PROVIDER="deepseek"   # 或 qwen / doubao / zhipu / moonshot / openai / gemini / claude
-export MERCHFLOW_LLM_API_KEY="sk-your-key"
-```
-
-### 运行后端测试（含真实 FFmpeg 渲染与 `ffprobe` 质检）
-
-```bash
-cd backend
-.venv/bin/pytest -v
-```
-
----
-
-## 开源协议
-
-本项目基于 [MIT](./LICENSE) 协议开源。
+表中为单机渲染参考值，不包含模型请求或整批任务的等待时间。

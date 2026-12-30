@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import zipfile
 
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
@@ -20,8 +21,12 @@ from app.models.v2Schemas import (
     ScheduleExportResponse,
     ScheduleManualAssignRequest,
     VideoPerformanceCreateRequest,
-    VideoPerformanceResponse,
     VideoReviewRequest,
+)
+from app.services.attributionService import (
+    listStrictVideoPerformances,
+    reconcileCsvStrictCompatibility,
+    recordStrictVideoPerformance,
 )
 from app.services.renderEngine import detectFfmpegCapabilities
 
@@ -48,7 +53,7 @@ def listVideoVariants(
 
 
 def reviewVideoVariant(db: Session, variantId: str, req: VideoReviewRequest) -> VideoVariant | None:
-    """审片决策：过审 / 打回修改 / 淘汰"""
+    """审片决策：过审 / 打回修改 / 淘汰（过审时安全分发给用户已订阅的自定义工具）"""
     row = db.get(VideoVariant, variantId)
     if not row:
         return None
@@ -56,6 +61,26 @@ def reviewVideoVariant(db: Session, variantId: str, req: VideoReviewRequest) -> 
     row.reviewNote = req.reviewNote.strip()
     db.commit()
     db.refresh(row)
+
+    if req.reviewStatus == "approved":
+        try:
+            from app.services.toolSettingsService import dispatchCustomToolsForEventSync
+
+            acc = db.get(AccountProfile, row.accountId)
+            dispatchCustomToolsForEventSync(
+                db,
+                "onVariantApproved",
+                {
+                    "videoVariantId": row.id,
+                    "trackingCode": row.trackingCode,
+                    "title": row.title,
+                    "accountName": acc.name if acc else row.accountId,
+                    "videoUrl": row.videoUrl or "",
+                    "reviewNote": row.reviewNote,
+                },
+            )
+        except Exception:
+            pass
     return row
 
 
@@ -197,7 +222,8 @@ def exportScheduleBundles(db: Session, publishDate: str | None = None) -> Schedu
     for slot in slots:
         acc = db.get(AccountProfile, slot.accountId)
         vid = db.get(VideoVariant, slot.videoVariantId)
-        if not acc or not vid or not vid.videoUrl:
+        # V3.1 安全红线：未通过审核或尚未渲染完成的版本禁止导出
+        if not acc or not vid or not vid.videoUrl or vid.reviewStatus != "approved":
             continue
         safeAcc = re.sub(r"[^\w\u4e00-\u9fa5-]+", "_", acc.name)
         safeTime = slot.timeSlot.replace(":", "")
@@ -252,6 +278,25 @@ def exportScheduleBundles(db: Session, publishDate: str | None = None) -> Schedu
         )
 
     db.commit()
+    if exportedItems:
+        try:
+            from app.services.toolSettingsService import dispatchCustomToolsForEventSync
+
+            firstItem = exportedItems[0]
+            dispatchCustomToolsForEventSync(
+                db,
+                "onScheduleExported",
+                {
+                    "exportCount": len(exportedItems),
+                    "publishDate": targetDate,
+                    "trackingCode": firstItem.get("trackingCode", ""),
+                    "accountName": firstItem.get("accountName", ""),
+                    "title": f"{targetDate} 排期包（共 {len(exportedItems)} 条）",
+                    "videoUrl": str(exportRoot),
+                },
+            )
+        except Exception:
+            pass
     return ScheduleExportResponse(
         exportedCount=len(exportedItems),
         exportRootDir=str(exportRoot),
@@ -259,142 +304,104 @@ def exportScheduleBundles(db: Session, publishDate: str | None = None) -> Schedu
     )
 
 
-# ===================== 单视频真实归因复盘 & 原样 CSV 自动对账 =====================
+def buildScheduleZipBytes(db: Session, publishDate: str | None = None) -> tuple[bytes, str, int]:
+    """P1/V3.1：按「日期/账号名/时段_对账码」打包全部过审待发布 MP4、封面、文案与整组 CSV 回填模板为 ZIP"""
+    exportRes = exportScheduleBundles(db, publishDate=publishDate)
+    rootDir = Path(exportRes.exportRootDir)
+    targetDate = publishDate or date.today().isoformat()
+    fileName = f"MerchFlow_Release_{targetDate}.zip"
 
-
-def listVideoPerformances(db: Session) -> list[VideoPerformance]:
-    """按 ROI 与创建时间倒序查询全部单视频复盘记录"""
-    return list(
-        db.scalars(
-            select(VideoPerformance).order_by(desc(VideoPerformance.roi), desc(VideoPerformance.createdAt))
-        ).all()
+    # 生成整组单日明细 CSV 回填模板（UTF-8 BOM 兼容 Excel）
+    tplBuf = io.StringIO()
+    writer = csv.writer(tplBuf)
+    writer.writerow(
+        [
+            "统计日期",
+            "平台作品ID",
+            "视频ID",
+            "对账码",
+            "视频标题",
+            "播放量",
+            "3秒留存",
+            "完播率",
+            "点击量",
+            "订单数",
+            "成交金额",
+            "广告消耗",
+        ]
     )
+    for item in exportRes.items:
+        slot = db.get(ScheduleSlot, item["slotId"])
+        vid = db.get(VideoVariant, slot.videoVariantId) if slot else None
+        if not vid:
+            continue
+        writer.writerow(
+            [
+                item["publishDate"],
+                "",
+                vid.id,
+                vid.trackingCode,
+                vid.publishCaption or vid.title,
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+            ]
+        )
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for item in exportRes.items:
+            folder = Path(item["folderPath"])
+            if not folder.exists():
+                continue
+            for f in sorted(folder.rglob("*")):
+                if f.is_file():
+                    arcName = str(f.relative_to(rootDir))
+                    zf.write(f, arcname=arcName)
+        zf.writestr("attribution_template.csv", ("\ufeff" + tplBuf.getvalue()).encode("utf-8"))
+
+    return buf.getvalue(), fileName, exportRes.exportedCount
+
+
+# ===================== 单视频真实归因复盘 & 原样 CSV 自动对账（委托至 attributionService） =====================
+
+
+def listVideoPerformances(db: Session, includeDemo: bool = False) -> list[VideoPerformance]:
+    """按有效 ROAS 与 GMV 排序查询单视频复盘记录（默认隔离演示数据）"""
+    return listStrictVideoPerformances(db, includeDemo=includeDemo)
 
 
 def recordVideoPerformance(db: Session, req: VideoPerformanceCreateRequest) -> VideoPerformance:
-    """手动回填单条视频的真实播放/3s停留/完播/GMV/消耗并计算 ROI"""
-    vid = db.get(VideoVariant, req.videoVariantId)
-    if not vid:
-        raise ValueError(f"视频不存在: {req.videoVariantId}")
-
-    roi = round(req.gmv / req.adSpend, 2) if req.adSpend > 0 else (round(req.gmv / 100.0, 2) if req.gmv > 0 else 0.0)
-    rec = VideoPerformance(
-        videoVariantId=req.videoVariantId,
-        recordedDate=req.recordedDate or date.today().isoformat(),
-        impressions=req.impressions,
-        hookRetention3s=req.hookRetention3s,
-        completionRate=req.completionRate,
-        clicks=req.clicks,
-        orders=req.orders,
-        gmv=req.gmv,
-        adSpend=req.adSpend,
-        roi=roi,
-        sourceLabel=req.sourceLabel,
-    )
-    db.add(rec)
-    db.commit()
-    db.refresh(rec)
-    return rec
-
-
-def _pickCsvValue(row: dict, aliases: list[str], default: str = "") -> str:
-    """兼容百应/千川/创作者中心多套中英文表头别名自动提取字段"""
-    for alias in aliases:
-        for k, v in row.items():
-            if k and k.strip().lower() == alias.lower() and v is not None and str(v).strip() != "":
-                return str(v).strip()
-    return default
-
-
-def _toFloatSafe(val: str) -> float:
-    cleaned = re.sub(r"[¥￥,%元\s]", "", val or "")
-    try:
-        return float(cleaned)
-    except ValueError:
-        return 0.0
+    """手动回填单日单视频经营数据（严谨 ROAS 口径，绝不伪造分母）"""
+    return recordStrictVideoPerformance(db, req)
 
 
 def reconcilePlatformPerformanceCsv(db: Session, csvText: str) -> CsvReconcileResponse:
-    """原样拖拽导入百应/千川/创作者中心 CSV，自动通过追踪短码 MF-XXXX 或标题/账号精准对账到 VideoVariant"""
-    reader = csv.DictReader(io.StringIO(csvText.strip()))
-    variants = list(db.scalars(select(VideoVariant)).all())
-    codeMap = {v.trackingCode.upper(): v for v in variants if v.trackingCode}
-
-    totalRows = 0
-    matched: list[VideoPerformance] = []
-    unmatched: list[str] = []
-
-    for row in reader:
-        totalRows += 1
-        rawTitle = _pickCsvValue(
-            row,
-            ["视频标题", "作品标题", "素材名称", "标题", "title", "caption", "videoTitle"],
-        )
-        rawCode = _pickCsvValue(row, ["对账码", "短码", "trackingCode", "videoId", "视频ID"])
-
-        # 1. 优先通过显式对账码或标题中内嵌的 [MF-XXXX] 短码精准命中
-        targetVariant: VideoVariant | None = None
-        if rawCode:
-            targetVariant = codeMap.get(rawCode.upper()) or next(
-                (v for v in variants if v.id == rawCode), None
-            )
-        if not targetVariant and rawTitle:
-            m = re.search(r"MF-[A-Z0-9]{4}", rawTitle.upper())
-            if m:
-                targetVariant = codeMap.get(m.group(0))
-        # 2. 次选通过标题包含关系模糊匹配
-        if not targetVariant and rawTitle:
-            for v in variants:
-                if v.title[:10] in rawTitle or rawTitle[:10] in v.publishCaption:
-                    targetVariant = v
-                    break
-
-        if not targetVariant:
-            unmatched.append(rawTitle or rawCode or f"第 {totalRows} 行")
-            continue
-
-        impressions = int(_toFloatSafe(_pickCsvValue(row, ["播放量", "曝光数", "曝光", "展现量", "impressions"])))
-        hook3s = _toFloatSafe(_pickCsvValue(row, ["3秒停留率", "3s停留率", "3秒完播率", "hookRetention3s"]))
-        completion = _toFloatSafe(_pickCsvValue(row, ["完播率", "5秒完播率", "completionRate"]))
-        clicks = int(_toFloatSafe(_pickCsvValue(row, ["点击量", "商品点击", "clicks"])))
-        orders = int(_toFloatSafe(_pickCsvValue(row, ["成交订单", "成交单", "订单数", "orders"])))
-        gmv = _toFloatSafe(_pickCsvValue(row, ["成交金额", "GMV", "成交额", "gmv"]))
-        adSpend = _toFloatSafe(_pickCsvValue(row, ["投流消耗", "消耗", "花费", "adSpend", "spend"]))
-
-        rec = recordVideoPerformance(
-            db,
-            VideoPerformanceCreateRequest(
-                videoVariantId=targetVariant.id,
-                impressions=impressions,
-                hookRetention3s=hook3s,
-                completionRate=completion,
-                clicks=clicks,
-                orders=orders,
-                gmv=gmv,
-                adSpend=adSpend,
-                sourceLabel="平台报表自动对账",
-            ),
-        )
-        matched.append(rec)
-
-    return CsvReconcileResponse(
-        totalRows=totalRows,
-        matchedCount=len(matched),
-        unmatchedSamples=unmatched[:6],
-        records=[VideoPerformanceResponse.model_validate(r) for r in matched],
-    )
+    """原样 CSV 对账兼容入口：完全走 V3.1 严格校验与单日唯一去重"""
+    return reconcileCsvStrictCompatibility(db, csvText)
 
 
 # ===================== V2 今日作战台聚合指标 =====================
 
 
 def getOpsCockpitOverview(db: Session) -> OpsCockpitResponse:
-    """汇总今日作战台核心运营指标：待审片、各账号今日排期饱和度与断更预警、近 7 日高 ROI 爆款"""
+    """汇总今日作战台核心运营指标（严格隔离演示数据，采用有效 ROAS 口径）"""
     todayStr = date.today().isoformat()
-    accounts = list(db.scalars(select(AccountProfile).where(AccountProfile.enabled == 1)).all())
-    variants = list(db.scalars(select(VideoVariant)).all())
-    todaySlots = list(db.scalars(select(ScheduleSlot).where(ScheduleSlot.publishDate == todayStr)).all())
-    performances = listVideoPerformances(db)
+    accounts = list(
+        db.scalars(select(AccountProfile).where(AccountProfile.enabled == 1, AccountProfile.isDemo == 0)).all()
+    )
+    variants = list(db.scalars(select(VideoVariant).where(VideoVariant.isDemo == 0)).all())
+    realAccountIds = {a.id for a in accounts}
+    todaySlots = [
+        s
+        for s in db.scalars(select(ScheduleSlot).where(ScheduleSlot.publishDate == todayStr)).all()
+        if s.accountId in realAccountIds
+    ]
+    performances = listVideoPerformances(db, includeDemo=False)
 
     pendingReviewCount = sum(1 for v in variants if v.renderStatus == "completed" and v.reviewStatus == "pending")
     approvedReadyCount = sum(1 for v in variants if v.renderStatus == "completed" and v.reviewStatus == "approved")
@@ -447,13 +454,20 @@ def getOpsCockpitOverview(db: Session) -> OpsCockpitResponse:
                 "completionRate": perf.completionRate,
                 "orders": perf.orders,
                 "gmv": perf.gmv,
-                "roi": perf.roi,
+                "adSpend": perf.adSpend,
+                "roas": perf.roas,
+                "roasReason": perf.roasReason or ("有效投放" if perf.adSpend > 0 else "无投放"),
+                "roi": perf.roas if perf.roas is not None else 0.0,
             }
         )
         if len(topWinners) >= 5:
             break
 
-    winnerCount = sum(1 for p in performances if p.roi >= 3.5 or p.hookRetention3s >= 40.0)
+    winnerCount = sum(
+        1
+        for p in performances
+        if (p.roas is not None and p.roas >= 3.5) or p.hookRetention3s >= 40.0
+    )
 
     return OpsCockpitResponse(
         pendingReviewCount=pendingReviewCount,
@@ -473,10 +487,10 @@ def getOpsCockpitOverview(db: Session) -> OpsCockpitResponse:
 
 
 def computeV2WinningGeneInsights(db: Session, productId: str | None = None) -> dict:
-    """联表统计单视频真实归因数据，沉淀高 ROI / 高 3 秒停留的版式、语音音色、账号与 Hook 话术胜率基因"""
-    performances = listVideoPerformances(db)
-    variants = {v.id: v for v in db.scalars(select(VideoVariant)).all()}
-    accounts = {a.id: a for a in db.scalars(select(AccountProfile)).all()}
+    """联表统计单视频真实归因数据（隔离演示数据；汇总 ROAS 严格按 SUM(有效付费GMV)/SUM(有效消耗) 计算）"""
+    performances = listVideoPerformances(db, includeDemo=False)
+    variants = {v.id: v for v in db.scalars(select(VideoVariant).where(VideoVariant.isDemo == 0)).all()}
+    accounts = {a.id: a for a in db.scalars(select(AccountProfile).where(AccountProfile.isDemo == 0)).all()}
 
     templateAgg: dict[str, dict] = {}
     voiceAgg: dict[str, dict] = {}
@@ -492,14 +506,28 @@ def computeV2WinningGeneInsights(db: Session, productId: str | None = None) -> d
             continue
         matchedCount += 1
         acc = accounts.get(vid.accountId)
+        isPaid = perf.spendMissing == 0 and perf.adSpend > 0
+        paidGmvAdd = float(perf.gmv or 0.0) if isPaid else 0.0
+        paidSpendAdd = float(perf.adSpend or 0.0) if isPaid else 0.0
 
-        # 1. 版式维度聚合
+        # 1. 版式维度聚合（严禁简单平均 ROAS）
         tBucket = templateAgg.setdefault(
             vid.templateId,
-            {"templateId": vid.templateId, "count": 0, "sumRoi": 0.0, "sumHook3s": 0.0, "sumCompletion": 0.0, "totalGmv": 0.0},
+            {
+                "templateId": vid.templateId,
+                "count": 0,
+                "paidCount": 0,
+                "paidGmv": 0.0,
+                "paidSpend": 0.0,
+                "sumHook3s": 0.0,
+                "sumCompletion": 0.0,
+                "totalGmv": 0.0,
+            },
         )
         tBucket["count"] += 1
-        tBucket["sumRoi"] += float(perf.roi or 0.0)
+        tBucket["paidCount"] += 1 if isPaid else 0
+        tBucket["paidGmv"] += paidGmvAdd
+        tBucket["paidSpend"] += paidSpendAdd
         tBucket["sumHook3s"] += float(perf.hookRetention3s or 0.0)
         tBucket["sumCompletion"] += float(perf.completionRate or 0.0)
         tBucket["totalGmv"] += float(perf.gmv or 0.0)
@@ -513,13 +541,17 @@ def computeV2WinningGeneInsights(db: Session, productId: str | None = None) -> d
                 "ttsProviderId": acc.ttsProviderId if acc else "local",
                 "ttsVoice": acc.ttsVoice if acc else "default",
                 "count": 0,
-                "sumRoi": 0.0,
+                "paidCount": 0,
+                "paidGmv": 0.0,
+                "paidSpend": 0.0,
                 "sumHook3s": 0.0,
                 "totalGmv": 0.0,
             },
         )
         vBucket["count"] += 1
-        vBucket["sumRoi"] += float(perf.roi or 0.0)
+        vBucket["paidCount"] += 1 if isPaid else 0
+        vBucket["paidGmv"] += paidGmvAdd
+        vBucket["paidSpend"] += paidSpendAdd
         vBucket["sumHook3s"] += float(perf.hookRetention3s or 0.0)
         vBucket["totalGmv"] += float(perf.gmv or 0.0)
 
@@ -531,22 +563,30 @@ def computeV2WinningGeneInsights(db: Session, productId: str | None = None) -> d
                 "accountId": accKey,
                 "accountName": acc.name if acc else accKey,
                 "count": 0,
-                "sumRoi": 0.0,
+                "paidCount": 0,
+                "paidGmv": 0.0,
+                "paidSpend": 0.0,
                 "sumHook3s": 0.0,
                 "totalGmv": 0.0,
             },
         )
         aBucket["count"] += 1
-        aBucket["sumRoi"] += float(perf.roi or 0.0)
+        aBucket["paidCount"] += 1 if isPaid else 0
+        aBucket["paidGmv"] += paidGmvAdd
+        aBucket["paidSpend"] += paidSpendAdd
         aBucket["sumHook3s"] += float(perf.hookRetention3s or 0.0)
         aBucket["totalGmv"] += float(perf.gmv or 0.0)
 
-        # 4. 提取高转化首幕 Hook 话术样本
+        # 4. 提取高转化首幕 Hook 话术样本（仅有效 ROAS 参与 ROAS 加权，无投放按留存/完播评估）
         scenes = (vid.scenesDsl or {}).get("scenes", [])
         if scenes:
             hookNar = str(scenes[0].get("narration") or "").strip()
             if hookNar:
-                compositeScore = round(float(perf.roi or 0.0) * 15.0 + float(perf.hookRetention3s or 0.0) * 1.2 + float(perf.completionRate or 0.0) * 0.8, 1)
+                validRoas = float(perf.roas) if (isPaid and perf.roas is not None) else 0.0
+                compositeScore = round(
+                    validRoas * 15.0 + float(perf.hookRetention3s or 0.0) * 1.2 + float(perf.completionRate or 0.0) * 0.8,
+                    1,
+                )
                 hookCandidates.append(
                     {
                         "videoVariantId": vid.id,
@@ -556,25 +596,33 @@ def computeV2WinningGeneInsights(db: Session, productId: str | None = None) -> d
                         "hookNarration": hookNar,
                         "hookRetention3s": float(perf.hookRetention3s or 0.0),
                         "completionRate": float(perf.completionRate or 0.0),
-                        "roi": float(perf.roi or 0.0),
+                        "roas": perf.roas if isPaid else None,
+                        "roasReason": perf.roasReason or ("有效投放" if isPaid else "无投放"),
+                        "roi": validRoas,
                         "gmv": float(perf.gmv or 0.0),
                         "geneScore": compositeScore,
                     }
                 )
+
+    def _aggRoas(bucket: dict) -> float | None:
+        return round(bucket["paidGmv"] / bucket["paidSpend"], 2) if bucket["paidSpend"] > 0 else None
 
     templateRanking = sorted(
         [
             {
                 "templateId": v["templateId"],
                 "sampleCount": v["count"],
-                "avgRoi": round(v["sumRoi"] / v["count"], 2),
+                "paidSampleCount": v["paidCount"],
+                "roas": _aggRoas(v),
+                "avgRoi": _aggRoas(v),
                 "avgHook3s": round(v["sumHook3s"] / v["count"], 1),
                 "avgCompletion": round(v["sumCompletion"] / v["count"], 1),
                 "totalGmv": round(v["totalGmv"], 2),
+                "totalAdSpend": round(v["paidSpend"], 2),
             }
             for v in templateAgg.values()
         ],
-        key=lambda x: (x["avgRoi"], x["avgHook3s"], x["totalGmv"]),
+        key=lambda x: (1 if x["roas"] is not None else 0, x["roas"] or -1.0, x["avgHook3s"], x["totalGmv"]),
         reverse=True,
     )
 
@@ -585,13 +633,16 @@ def computeV2WinningGeneInsights(db: Session, productId: str | None = None) -> d
                 "ttsProviderId": v["ttsProviderId"],
                 "ttsVoice": v["ttsVoice"],
                 "sampleCount": v["count"],
-                "avgRoi": round(v["sumRoi"] / v["count"], 2),
+                "paidSampleCount": v["paidCount"],
+                "roas": _aggRoas(v),
+                "avgRoi": _aggRoas(v),
                 "avgHook3s": round(v["sumHook3s"] / v["count"], 1),
                 "totalGmv": round(v["totalGmv"], 2),
+                "totalAdSpend": round(v["paidSpend"], 2),
             }
             for v in voiceAgg.values()
         ],
-        key=lambda x: (x["avgRoi"], x["avgHook3s"]),
+        key=lambda x: (1 if x["roas"] is not None else 0, x["roas"] or -1.0, x["avgHook3s"]),
         reverse=True,
     )
 
@@ -601,13 +652,16 @@ def computeV2WinningGeneInsights(db: Session, productId: str | None = None) -> d
                 "accountId": v["accountId"],
                 "accountName": v["accountName"],
                 "sampleCount": v["count"],
-                "avgRoi": round(v["sumRoi"] / v["count"], 2),
+                "paidSampleCount": v["paidCount"],
+                "roas": _aggRoas(v),
+                "avgRoi": _aggRoas(v),
                 "avgHook3s": round(v["sumHook3s"] / v["count"], 1),
                 "totalGmv": round(v["totalGmv"], 2),
+                "totalAdSpend": round(v["paidSpend"], 2),
             }
             for v in accountAgg.values()
         ],
-        key=lambda x: (x["avgRoi"], x["totalGmv"]),
+        key=lambda x: (1 if x["roas"] is not None else 0, x["roas"] or -1.0, x["totalGmv"]),
         reverse=True,
     )
 
@@ -618,11 +672,14 @@ def computeV2WinningGeneInsights(db: Session, productId: str | None = None) -> d
     recommendedVoice = voiceRanking[0]["voiceLabel"] if voiceRanking else None
     bestHookSample = topHooks[0]["hookNarration"] if topHooks else None
 
-    promptInjectionSummary = (
-        f"历史高转化基因：优选版式 `{recommendedTemplate}`，高停留开场钩子参考「{bestHookSample[:36]}」（实测 ROI {topHooks[0]['roi']} · 3秒停留 {topHooks[0]['hookRetention3s']}%）"
-        if (recommendedTemplate and bestHookSample and topHooks)
-        else "暂无单视频归因样本，录入真实数据或导入平台 CSV 后将自动沉淀高转化基因并反哺下一批混剪。"
-    )
+    if recommendedTemplate and bestHookSample and topHooks:
+        topRoasLabel = f"ROAS {topHooks[0]['roas']}" if topHooks[0]["roas"] is not None else topHooks[0]["roasReason"]
+        promptInjectionSummary = (
+            f"历史高转化基因：优选版式 `{recommendedTemplate}`，高停留开场钩子参考「{bestHookSample[:36]}」"
+            f"（实测 {topRoasLabel} · 3秒停留 {topHooks[0]['hookRetention3s']}%）"
+        )
+    else:
+        promptInjectionSummary = "暂无正式单视频归因样本，录入真实数据或确认导入单日 CSV 后将自动沉淀高转化基因。"
 
     return {
         "totalAttributedSamples": matchedCount,

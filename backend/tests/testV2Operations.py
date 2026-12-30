@@ -149,10 +149,10 @@ def testV2FullOperationsFlowEndToEnd(tmp_path: Path) -> None:
         assert exportResp.status_code == 200
         assert exportResp.json()["exportedCount"] >= 1
 
-        # 8. 原样平台 CSV 自动对账（按 MF-XXXX 短码匹配 Video ID）
+        # 8. 原样平台 CSV 自动对账（按 MF-XXXX 短码 + 明确单日统计日期精准匹配 Video ID）
         csvData = (
-            "作品标题,播放量,3秒停留率,完播率,点击量,成交订单,成交金额,投流消耗\n"
-            f"测试爆款成片 [{trackingCode}],68500,49.2%,31.4%,3120,145,5785.5,820\n"
+            "统计日期,作品标题,播放量,3秒停留率,完播率,点击量,成交订单,成交金额,投流消耗\n"
+            f"2026-12-18,测试爆款成片 [{trackingCode}],68500,49.2%,31.4%,3120,145,5785.5,820\n"
         ).encode("utf-8")
         recResp = client.post(
             "/api/v2/attribution/importCsv",

@@ -8,19 +8,61 @@ interface OpsCockpitViewProps {
   cockpit: OpsCockpitOverview | undefined
   loading: boolean
   forkingId: string | null
+  startingDemo?: boolean
   onNavigate: (tab: NavRouteId) => void
   onForkWinner: (videoVariantId: string) => void
+  onStartOfflineDemo: () => Promise<void>
 }
 
 export function OpsCockpitView({
   cockpit,
   loading,
   forkingId,
+  startingDemo = false,
   onNavigate,
   onForkWinner,
+  onStartOfflineDemo,
 }: OpsCockpitViewProps) {
   return (
     <div className="space-y-6">
+      {/* D6–D7：首次使用双入口（180 秒免 Key 离线试做 vs 用我的素材） */}
+      <section className="rounded-2xl border border-[#e4e4df] bg-white p-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="rounded-md bg-[#141413] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#fb923c]">
+                V3.1 首次闭环
+              </span>
+              <h2 className="text-sm font-bold text-[#141413]">
+                从第一条成片到可信复盘：零 API Key 离线试做或导入你的实拍素材
+              </h2>
+            </div>
+            <p className="mt-1 text-xs text-[#62625d]">
+              离线试做会自动准备独立隔离的「保温杯演示空间」（3 个差异开头 + 公共主体），不发起任何外网付费请求，也不污染正式经营统计。
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              disabled={startingDemo}
+              onClick={() => void onStartOfflineDemo()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#ea580c] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#c2410c] disabled:opacity-50"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {startingDemo ? '正在生成离线保温杯演示素材...' : '试做一条（免 Key 离线 3 版对照）'}
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('campaigns')}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#d6d6d0] bg-[#fafaf8] px-4 py-2 text-xs font-semibold text-[#141413] transition hover:bg-[#f0f0ec]"
+            >
+              <Clapperboard className="h-3.5 w-3.5 text-[#ea580c]" />
+              用我的素材（新建真实项目）
+            </button>
+          </div>
+        </div>
+      </section>
+
       {/* 顶部核心作战状态 KPI */}
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-2xl border border-[#e4e4df] bg-white p-5">
@@ -86,7 +128,7 @@ export function OpsCockpitView({
           <div className="numTabular mt-3 text-3xl font-bold text-[#141413]">
             {loading ? '-' : (cockpit?.winnerVideoCount ?? 0)}
           </div>
-          <p className="mt-1.5 text-xs text-[#62625d]">ROI ≥ 3.5 或 3s 停留 ≥ 40% 可追裂</p>
+          <p className="mt-1.5 text-xs text-[#62625d]">有效 ROAS ≥ 3.5 或 3s 停留 ≥ 40%（已隔离演示与无投放）</p>
         </div>
       </section>
 
@@ -217,7 +259,12 @@ export function OpsCockpitView({
                         <span>{w.accountName}</span>
                         <span>3s停留 {w.hookRetention3s}%</span>
                         <span>成交 {w.orders}单</span>
-                        <span className="font-bold text-[#15803d]">ROI {w.roi}</span>
+                        <span>GMV ¥{w.gmv}</span>
+                        <span className="font-bold text-[#15803d]">
+                          {(w as { roas?: number | null; roasReason?: string }).roas != null
+                            ? `ROAS ${(w as { roas?: number | null }).roas}`
+                            : (w as { roasReason?: string }).roasReason || '无投放'}
+                        </span>
                       </div>
                     </div>
                   </div>

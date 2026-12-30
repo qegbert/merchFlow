@@ -614,7 +614,7 @@ async def _trySynthesizeScenesWithConfig(
     speechRate: float = 1.08,
 ) -> tuple[list[Path], list[float]] | None:
     """并发合成全部分镜音频并返回真实时长对齐数组"""
-    totalTimeout = 5.0 if cfg.protocol == "edgeTts" else 35.0
+    totalTimeout = 6.0 if cfg.protocol == "edgeTts" else 22.0
     effectiveModel = overrideModel or cfg.model
     if (
         cfg.providerId == "mimo"
@@ -639,7 +639,7 @@ async def _trySynthesizeScenesWithConfig(
         return segPath, alignedDur
 
     try:
-        async with httpx.AsyncClient(timeout=28.0) as client:
+        async with httpx.AsyncClient(timeout=18.0) as client:
             results = await asyncio.wait_for(
                 asyncio.gather(*[_one(client, idx, text) for idx, text in enumerate(narrations)]),
                 timeout=totalTimeout,

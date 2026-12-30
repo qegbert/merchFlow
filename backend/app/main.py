@@ -17,6 +17,7 @@ from app.api import (
     productRoutes,
     renderRoutes,
     strategyRoutes,
+    toolConfigRoutes,
     ttsRoutes,
     v2Routes,
     videoModelRoutes,
@@ -28,14 +29,16 @@ from app.services.accountMatrix import seedInitialAccounts
 from app.services.productPool import seedInitialProducts
 from app.services.schedulerService import distributionScheduler
 from app.services.strategyEngine import seedInitialPerformanceRecords, seedInitialStrategyRules
+from app.services.toolSettingsService import syncRuntimeSettingsOnStartup
 from app.services.workflowService import seedInitialWorkflowTemplates
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """应用启动生命周期：准备目录、平滑迁移建表、初始化默认账号矩阵与演示商品并启动后台调度"""
+    """应用启动生命周期：准备目录、平滑迁移建表、同步动态工具配置、初始化默认数据并启动后台调度"""
     settings.ensureDirectories()
     initDatabase()
+    syncRuntimeSettingsOnStartup()
     with SessionLocal() as db:
         seedInitialProducts(db)
         seedInitialAccounts(db)
@@ -75,6 +78,7 @@ app.include_router(ttsRoutes.router, prefix=settings.apiPrefix)
 app.include_router(videoModelRoutes.router, prefix=settings.apiPrefix)
 app.include_router(v2Routes.router, prefix=settings.apiPrefix)
 app.include_router(harnessRoutes.router, prefix=settings.apiPrefix)
+app.include_router(toolConfigRoutes.router, prefix=settings.apiPrefix)
 app.include_router(distributionRoutes.router, prefix=settings.apiPrefix)
 
 # 挂载静态成片与封面目录

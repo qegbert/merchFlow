@@ -32,6 +32,7 @@ from app.models.v2Schemas import (
     VideoReviewRequest,
 )
 from app.providers.asrProvider import breakdownReferenceVideoWithAsr
+from app.providers.characterSwapProvider import generateCharacterSwapClip
 from app.providers.llmProvider import resolveActiveLlmConfig
 from app.providers.ttsProvider import resolveTtsProviderConfig
 from app.providers.videoProvider import resolveActiveVideoProvider
@@ -49,6 +50,7 @@ from app.services.reviewAndSchedule import (
     listVideoVariants,
     reviewVideoVariant,
 )
+from app.services.trendDiscovery import runTrendDiscovery
 
 
 MCP_SERVER_NAME = "merchflow-harness"
@@ -276,6 +278,63 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "alsoSplitToBuckets": {"type": "boolean", "default": True},
             },
             "required": ["productId", "videoPath"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "merchflow_character_swap",
+        "description": "执行视频角色替换或账号专属主播对口型复刻（支持阿里云百炼 Wan-Animate / 可灵 / Fal.ai / 本地 ComfyUI SAM2 锁商品 / 本地主播开场复刻），自动生成 MP4 归入商品 5 桶镜头库。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "productId": {"type": "string", "description": "商品 ID（必填）"},
+                "accountId": {"type": "string", "description": "已上传主播形象图的账号 ID（必填）"},
+                "bucketType": {"type": "string", "enum": ["hook", "painPoint", "demo", "detail", "cta"], "default": "hook"},
+                "mode": {"type": "string", "enum": ["lipSync", "characterSwap"], "default": "lipSync"},
+                "sourceClipId": {"type": "string", "description": "可选：参考视频镜头 ID"},
+                "narration": {"type": "string", "default": ""},
+                "providerId": {"type": "string", "description": "可选：指定引擎 ID"},
+            },
+            "required": ["productId", "accountId"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "merchflow_discover_trends",
+        "description": "运行 AI 联网搜索爆品趋势与消费者痛点交叉统计 Agent（支持博查/Tavily/Serper 或粘贴公开语料），输出高频候选爆品、吐槽痛点钩子与来源链接。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "category": {"type": "string", "default": "居家百货"},
+                "keyword": {"type": "string", "description": "调研关键词（必填）"},
+                "priceMin": {"type": "number", "default": 15.0},
+                "priceMax": {"type": "number", "default": 99.0},
+                "manualCorpus": {"type": "string", "description": "可选：公开调研文本语料", "default": ""},
+            },
+            "required": ["keyword"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "merchflow_list_custom_tools",
+        "description": "列出用户在「配置与工具中心」自由注册并允许暴露给 MCP Agent 的全部自定义外部工具（Webhook / 飞书钉钉通知 / 自建 HTTP API）。",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "merchflow_invoke_custom_tool",
+        "description": "按 toolKey 或工具 ID 调用用户自由配置的自定义外部工具，支持传入模板变量与 dryRun 演练模式。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "toolKey": {"type": "string", "description": "自定义工具 toolKey 或 ID（必填）"},
+                "variables": {
+                    "type": "object",
+                    "description": "可选：注入到工具模板中的键值对变量",
+                    "additionalProperties": True,
+                },
+                "dryRun": {"type": "boolean", "description": "为 true 时仅预览渲染结果不发送真实请求", "default": False},
+            },
+            "required": ["toolKey"],
             "additionalProperties": False,
         },
     },
@@ -646,6 +705,81 @@ async def executeMcpTool(toolName: str, arguments: dict[str, Any] | None = None)
                 alsoSplitToBuckets=bool(args.get("alsoSplitToBuckets", True)),
             )
 
+        if toolName == "merchflow_character_swap":
+            res = await generateCharacterSwapClip(
+                db=db,
+                productId=str(args["productId"]),
+                accountId=str(args["accountId"]),
+                bucketType=str(args.get("bucketType", "hook")),
+                mode=str(args.get("mode", "lipSync")),
+                sourceClipId=args.get("sourceClipId"),
+                narration=str(args.get("narration", "")),
+                providerId=args.get("providerId"),
+            )
+            clip = res["clip"]
+            return {
+                "ok": res["ok"],
+                "providerUsed": res["providerUsed"],
+                "modelUsed": res["modelUsed"],
+                "clipId": clip.id,
+                "bucketType": clip.bucketType,
+                "durationSec": clip.durationSec,
+                "message": res["message"],
+            }
+
+        if toolName == "merchflow_discover_trends":
+            row = await runTrendDiscovery(
+                db=db,
+                category=str(args.get("category", "居家百货")),
+                keyword=str(args["keyword"]),
+                priceMin=float(args.get("priceMin", 15.0)),
+                priceMax=float(args.get("priceMax", 99.0)),
+                manualCorpus=str(args.get("manualCorpus", "")),
+            )
+            return {
+                "runId": row.id,
+                "searchEngineUsed": row.searchEngineUsed,
+                "sourceCount": row.sourceCount,
+                "summary": row.summary,
+                "candidates": row.candidates,
+                "painPointStats": row.painPointStats,
+                "titlePatterns": row.titlePatterns,
+            }
+
+        if toolName == "merchflow_list_custom_tools":
+            from app.services.toolSettingsService import listCustomTools
+
+            tools = listCustomTools(db, onlyEnabled=True, onlyMcpExposed=True)
+            return {
+                "count": len(tools),
+                "tools": [
+                    {
+                        "id": t.id,
+                        "toolKey": t.toolKey,
+                        "name": t.name,
+                        "category": t.category,
+                        "description": t.description,
+                        "method": t.method,
+                        "triggerEvents": t.triggerEvents,
+                    }
+                    for t in tools
+                ],
+            }
+
+        if toolName == "merchflow_invoke_custom_tool":
+            from app.models.toolConfigSchemas import CustomToolInvokeRequest
+            from app.services.toolSettingsService import invokeCustomTool
+
+            res = await invokeCustomTool(
+                db,
+                str(args["toolKey"]),
+                CustomToolInvokeRequest(
+                    variables=dict(args.get("variables") or {}),
+                    dryRun=bool(args.get("dryRun", False)),
+                ),
+            )
+            return res.model_dump()
+
         raise ValueError(f"未知的 MCP 工具名: {toolName}")
 
 
@@ -801,6 +935,7 @@ def getMcpClientConfigTemplates() -> dict[str, Any]:
         },
         "cliExamples": [
             "merchflow status --json",
+            "merchflow discover --keyword '夏季降温神器' --category '居家百货'",
             "merchflow products list",
             "merchflow clips breakdown --product <id> --video ./viral.mp4",
             "merchflow generate --count 1",

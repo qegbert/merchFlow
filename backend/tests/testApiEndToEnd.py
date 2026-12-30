@@ -48,7 +48,7 @@ def testFullCommercePipelineEndToEnd() -> None:
 
         # 4. 等待后台纯 FFmpeg 渲染完成（兼容外网 MiMo-TTS 响应波动）
         finishedTask = None
-        for _ in range(80):
+        for _ in range(120):
             listResp = client.get("/api/renders")
             assert listResp.status_code == 200
             matched = next((t for t in listResp.json() if t["id"] == taskId), None)

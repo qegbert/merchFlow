@@ -18,9 +18,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.models.entities import LlmProviderConfig, Product, ReferenceBreakdown, TtsProviderConfig
+from app.models.entities import (
+    AsrProviderConfig,
+    LlmProviderConfig,
+    Product,
+    ReferenceBreakdown,
+    TtsProviderConfig,
+)
 from app.providers.llmProvider import llmRouter
 from app.services.bucketStudio import autoSplitLongVideoToBuckets
+from app.services.toolSettingsService import getSystemToolSettings, isOfflineOnlyMode
 from app.services.viralLab import _heuristicBreakdown, sanitizeComplianceText
 
 
@@ -50,7 +57,30 @@ ASR_PROVIDER_SPECS: list[dict] = [
 
 
 def _resolveAsrCandidates(db: Session, preferredProviderId: str | None = None) -> list[dict]:
-    """扫描已保存的 LLM / TTS 厂商密钥，按优先级构建可用云端 ASR 端点列表"""
+    """优先使用独立 ASR 工具配置，其次扫描已保存的 LLM / TTS 厂商密钥构建可用云端 ASR 端点列表"""
+    if isOfflineOnlyMode(db):
+        return []
+
+    resolved: list[dict] = []
+
+    # 1. 优先读取用户在「配置与工具中心」独立配置并激活的 ASR 引擎
+    asrRows = {row.providerId: row for row in db.scalars(select(AsrProviderConfig)).all()}
+    activeAsr = next((r for r in asrRows.values() if r.isActive == 1), None)
+    if activeAsr and activeAsr.providerId == "localWhisperCli":
+        return []
+    if activeAsr and activeAsr.providerId not in {"autoReuse", "localWhisperCli"}:
+        if (activeAsr.apiBase or "").strip() and ((activeAsr.apiKey or "").strip() or activeAsr.providerId == "customAsr"):
+            resolved.append(
+                {
+                    "providerId": activeAsr.providerId,
+                    "displayName": f"独立 ASR 配置 ({activeAsr.providerId})",
+                    "endpoint": activeAsr.apiBase.strip(),
+                    "model": (activeAsr.model or "whisper-1").strip(),
+                    "language": (activeAsr.language or "zh").strip(),
+                    "apiKey": (activeAsr.apiKey or "").strip(),
+                }
+            )
+
     llmMap = {row.providerId: row for row in db.scalars(select(LlmProviderConfig)).all()}
     ttsMap = {row.providerId: row for row in db.scalars(select(TtsProviderConfig)).all()}
 
@@ -58,7 +88,6 @@ def _resolveAsrCandidates(db: Session, preferredProviderId: str | None = None) -
     if preferredProviderId:
         orderedSpecs.sort(key=lambda s: 0 if s["providerId"] == preferredProviderId else 1)
 
-    resolved: list[dict] = []
     for spec in orderedSpecs:
         apiKey = ""
         apiBase = spec["endpoint"]
@@ -83,6 +112,7 @@ def _resolveAsrCandidates(db: Session, preferredProviderId: str | None = None) -
                     "displayName": spec["displayName"],
                     "endpoint": apiBase,
                     "model": spec["model"],
+                    "language": "zh",
                     "apiKey": apiKey,
                 }
             )
@@ -91,8 +121,9 @@ def _resolveAsrCandidates(db: Session, preferredProviderId: str | None = None) -
 
 def getAsrProviderStatus(db: Session) -> dict:
     """返回当前可用的云端/本地 ASR 转写引擎状态（密钥严格不外泄）"""
+    sysCfg = getSystemToolSettings(db)
     configured = _resolveAsrCandidates(db)
-    localWhisperBin = shutil.which("whisper")
+    localWhisperBin = shutil.which(sysCfg.whisperBin or "whisper")
     return {
         "ready": bool(configured or localWhisperBin),
         "activeEngine": (
@@ -110,9 +141,9 @@ def getAsrProviderStatus(db: Session) -> dict:
         ],
         "localWhisperAvailable": bool(localWhisperBin),
         "hint": (
-            "已自动复用 AI 中心密钥就绪，上传参考爆款视频即可自动语音转文字并拆解 4 段结构。"
+            "ASR 转写引擎已就绪，上传参考爆款视频即可自动语音转文字并拆解 4 段结构。"
             if (configured or localWhisperBin)
-            else "在右上角「AI 中心」填入硅基流动（支持免费 SenseVoiceSmall）或 OpenAI API Key 即可开启全自动视频转写；未配 Key 时仍可同时拆镜入桶并手动粘贴口播拆解。"
+            else "可在「配置与工具中心 → ASR 语音转写」独立配置硅基流动/OpenAI/Groq/本地 Whisper，或未配 Key 时手动补充口播拆解。"
         ),
     }
 
@@ -167,12 +198,15 @@ def _extractAudio16kWav(mediaPath: Path, wavPath: Path) -> tuple[bool, float]:
 
 async def _transcribeWithCloudAsr(wavPath: Path, candidate: dict) -> str:
     """调用 OpenAI /v1/audio/transcriptions 兼容接口执行语音转文字"""
+    headers: dict[str, str] = {}
+    if candidate.get("apiKey"):
+        headers["Authorization"] = f"Bearer {candidate['apiKey']}"
     async with httpx.AsyncClient(timeout=60.0) as client:
         with wavPath.open("rb") as fh:
             resp = await client.post(
                 candidate["endpoint"],
-                headers={"Authorization": f"Bearer {candidate['apiKey']}"},
-                data={"model": candidate["model"], "language": "zh"},
+                headers=headers,
+                data={"model": candidate["model"], "language": candidate.get("language", "zh")},
                 files={"file": (wavPath.name, fh, "audio/wav")},
             )
             resp.raise_for_status()
@@ -221,9 +255,10 @@ async def breakdownReferenceVideoWithAsr(
                 except Exception as exc:
                     asrNote = f"{cand['providerId']} 转写调用异常：{str(exc)[:100]}"
 
-            # 若无云端结果，尝试本地 whisper CLI
+            # 若无云端结果，尝试本地 whisper CLI（读取用户自定义的 whisperBin 路径）
             if not transcript:
-                whisperBin = shutil.which("whisper")
+                sysCfg = getSystemToolSettings(db)
+                whisperBin = shutil.which(sysCfg.whisperBin or "whisper")
                 if whisperBin:
                     try:
                         wOutDir = tmpPath / "whisper_out"

@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
@@ -14,6 +15,11 @@ from app.models.v2Schemas import (
     VideoHubOverviewResponse,
     VideoProviderSaveRequest,
     VideoProviderStatusItem,
+)
+from app.providers.characterSwapProvider import (
+    generateCharacterSwapClip,
+    listCharacterSwapProviders,
+    saveCharacterSwapConfig,
 )
 from app.providers.llmProvider import maskApiKey
 from app.providers.videoProvider import (
@@ -203,3 +209,84 @@ async def generateAiVideoClipToBucket(
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"视频生成失败：{exc}") from exc
+
+
+# ===================== P2 视频角色替换 & 账号专属主播对口型复刻 =====================
+
+
+class CharacterSwapConfigRequest(BaseModel):
+    """保存并启用视频换人 / 对口型驱动引擎"""
+
+    providerId: str = Field(..., min_length=1, max_length=48)
+    apiKey: str = Field(default="", max_length=500)
+    apiBase: str | None = Field(default=None, max_length=300)
+    model: str | None = Field(default=None, max_length=140)
+    activate: bool = True
+
+
+class CharacterSwapGenerateRequest(BaseModel):
+    """执行视频换人或账号专属主播对口型复刻并直接入桶"""
+
+    productId: str
+    accountId: str
+    bucketType: str = "hook"
+    mode: str = "lipSync"  # lipSync / characterSwap
+    sourceClipId: str | None = None
+    narration: str = Field(default="", max_length=300)
+    prompt: str = Field(default="", max_length=500)
+    providerId: str | None = None
+
+
+@router.get("/characterSwap/providers")
+def getCharacterSwapProviders(db: Session = Depends(getDb)) -> dict:
+    """列出全部角色替换与对口型引擎（含 ComfyUI SAM2+Wan-VACE 锁商品工作流模板）"""
+    return listCharacterSwapProviders(db)
+
+
+@router.put("/characterSwap/config")
+def putCharacterSwapConfig(
+    req: CharacterSwapConfigRequest,
+    db: Session = Depends(getDb),
+) -> dict:
+    """保存并激活视频换人/对口型引擎配置"""
+    try:
+        return saveCharacterSwapConfig(
+            db=db,
+            providerId=req.providerId,
+            apiKey=req.apiKey,
+            apiBase=req.apiBase,
+            model=req.model,
+            activate=req.activate,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/characterSwap/generate")
+async def generateCharacterSwapEndpoint(
+    req: CharacterSwapGenerateRequest,
+    db: Session = Depends(getDb),
+) -> dict:
+    """执行整段视频角色替换或账号主播对口型复刻，生成的 MP4 自动归入 5 桶镜头库"""
+    try:
+        res = await generateCharacterSwapClip(
+            db=db,
+            productId=req.productId,
+            accountId=req.accountId,
+            bucketType=req.bucketType,
+            mode=req.mode,
+            sourceClipId=req.sourceClipId,
+            narration=req.narration,
+            prompt=req.prompt,
+            providerId=req.providerId,
+        )
+        return {
+            "ok": res["ok"],
+            "providerUsed": res["providerUsed"],
+            "modelUsed": res["modelUsed"],
+            "mode": res["mode"],
+            "clip": ClipBucketAssetResponse.model_validate(res["clip"]).model_dump(),
+            "message": res["message"],
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

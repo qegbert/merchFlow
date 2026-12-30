@@ -108,7 +108,7 @@ def testHarnessVerifierAndSelfRepairClosedLoop() -> None:
         ovData = ov.json()
         assert ovData["totalCheckedVariants"] >= 1
         assert ovData["repairedCount"] >= 1
-        assert ovData["mcpToolCount"] == 14
+        assert ovData["mcpToolCount"] == 18
 
 
 def testMcpStdioSubprocessHttpAndCli() -> None:
@@ -175,7 +175,11 @@ def testMcpStdioSubprocessHttpAndCli() -> None:
     assert "merchflow_run_eval" in toolNames
     assert "merchflow_run_eval_suite" in toolNames
     assert "merchflow_breakdown_video" in toolNames
-    assert len(toolNames) == 14
+    assert "merchflow_character_swap" in toolNames
+    assert "merchflow_discover_trends" in toolNames
+    assert "merchflow_list_custom_tools" in toolNames
+    assert "merchflow_invoke_custom_tool" in toolNames
+    assert len(toolNames) == 18
 
     assert respLines[2]["id"] == 3
     assert respLines[2]["result"]["isError"] is False
@@ -188,7 +192,7 @@ def testMcpStdioSubprocessHttpAndCli() -> None:
     with TestClient(app) as client:
         metaResp = client.get("/api/harness/mcp/tools")
         assert metaResp.status_code == 200
-        assert len(metaResp.json()["tools"]) == 14
+        assert len(metaResp.json()["tools"]) == 18
         assert "mcpServers" in metaResp.json()["clientConfig"]["claudeOrCursorConfig"]
 
         rpcResp = client.post(

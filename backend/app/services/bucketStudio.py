@@ -3,6 +3,7 @@
 import asyncio
 from datetime import datetime
 import hashlib
+import json
 from pathlib import Path
 import random
 import re
@@ -18,10 +19,16 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.models.entities import AccountProfile, ClipBucketAsset, Product, VideoVariant
-from app.models.v2Schemas import ForkWinnerRequest, MatrixBatchGenerateRequest
+from app.models.v2Schemas import (
+    ForkWinnerRequest,
+    MatrixBatchGenerateRequest,
+    VariantTweakRerenderRequest,
+)
 from app.harness.repairLoop import runHarnessClosedLoop
 from app.providers.llmProvider import llmRouter
 from app.services.assetLibrary import ALLOWED_IMAGE_EXTS, ALLOWED_VIDEO_EXTS, _extractVideoThumb, _probeVideoMeta
+from app.services.attributionService import isVariantLockedByScheduleOrPublication
+from app.services.bgmLibrary import resolveBgmTrackPath
 from app.services.renderEngineV2 import compileV2MatrixVideo, executeV2RenderPlan
 from app.services.reviewAndSchedule import computeV2WinningGeneInsights
 from app.services.viralLab import sanitizeComplianceText
@@ -482,13 +489,15 @@ class V2MatrixRenderRunner:
                     ttsVoice = account.ttsVoice
                     ttsDesign = account.ttsDesignPrompt
                     perturb = dict(variant.perturbConfig or {})
+                    bgmTrackPath, bgmTrackLabel = resolveBgmTrackPath(db, perturb.get("bgmTrackId"))
+                    effBgmTone = str(perturb.get("bgmTone") or bgmTone)
 
                 self._update(
                     variantId,
                     renderStatus="compiling",
                     progress=25,
                     currentStep=f"调用 {ttsProviderId} 语音合成并编译 V2 无遮挡滤镜图",
-                    _log=f"启动账号「{account.name}」专属人设渲染（语音:{ttsProviderId}/{ttsVoice}，版式:{templateId}）",
+                    _log=f"启动账号「{account.name}」专属人设渲染（语音:{ttsProviderId}/{ttsVoice}，BGM:{bgmTrackLabel}，版式:{templateId}）",
                 )
 
                 outMp4 = settings.mediaDir / "renders" / f"{variantId}.mp4"
@@ -507,7 +516,9 @@ class V2MatrixRenderRunner:
                     ttsModel,
                     ttsVoice,
                     ttsDesign,
-                    bgmTone,
+                    effBgmTone,
+                    bgmTrackPath,
+                    bgmTrackLabel,
                     perturb,
                     fastPreview,
                 )
@@ -522,26 +533,35 @@ class V2MatrixRenderRunner:
                 )
 
                 elapsedMs, qc = await asyncio.to_thread(executeV2RenderPlan, plan)
+                digest = (
+                    hashlib.sha256(outMp4.read_bytes()).hexdigest()[:32]
+                    if outMp4.exists()
+                    else ""
+                )
 
                 self._update(
                     variantId,
                     renderStatus="completed",
                     progress=85,
-                    currentStep="首轮渲染完成，启动 Harness 6 维确定性质检与自动自愈",
+                    currentStep="首轮渲染完成，启动 Harness 7 维质检与自动自愈",
                     durationMs=elapsedMs,
                     videoUrl=f"/media/renders/{outMp4.name}",
                     coverUrl=f"/media/covers/{outCover.name}" if outCover.exists() else None,
+                    contentDigest=digest,
                     qcReport=qc,
                     errorMessage=None,
                     _log=f"V2 首轮渲染完成（耗时 {elapsedMs / 1000:.2f}s，体积 {qc.get('fileSizeKb', 0)} KB），进入 Harness 质检闭环...",
                 )
 
                 with SessionLocal() as harnessDb:
+                    from app.services.toolSettingsService import getSystemToolSettings
+
+                    sysCfg = getSystemToolSettings(harnessDb)
                     await runHarnessClosedLoop(
                         db=harnessDb,
                         variantId=variantId,
-                        maxRepairRounds=2,
-                        passScoreThreshold=80.0,
+                        maxRepairRounds=sysCfg.maxRepairRounds if sysCfg.enableAutoRepair else 0,
+                        passScoreThreshold=sysCfg.defaultPassScore,
                         fastPreview=fastPreview,
                         bgmTone=bgmTone,
                         triggerSource="autoRender",
@@ -652,8 +672,13 @@ async def generateMatrixVariants(
                 if req.enableAntiDupPerturb
                 else {"speedFactor": 1.0, "zoomFactor": 1.02, "brightness": 0.0, "saturation": 1.0, "accentColor": "#EA580C"}
             )
+            perturb["bgmTrackId"] = req.bgmTrackId or "auto"
+            perturb["bgmTone"] = req.bgmTone
 
+            existingCodes = {c.upper() for c in db.scalars(select(VideoVariant.trackingCode)).all() if c}
             trackCode = _newTrackingCode()
+            while trackCode.upper() in existingCodes:
+                trackCode = _newTrackingCode()
             forkPrefix = "追裂·" if parentWinnerId else ""
             variant = VideoVariant(
                 trackingCode=trackCode,
@@ -677,6 +702,7 @@ async def generateMatrixVariants(
                     + (f" · 已注入高转化基因({geneRecommendedTpl or tpl})" if geneHintText else "")
                 ],
                 reviewStatus="pending",
+                isDemo=1 if (product.isDemo == 1 or account.isDemo == 1) else 0,
             )
             db.add(variant)
             created.append(variant)
@@ -724,3 +750,148 @@ async def forkWinnerVariant(
         lockedHookClipId=lockedHookClipId,
         lockedHookNarration=lockedHookNarration,
     )
+
+
+async def tweakAndRerenderVariant(
+    db: Session,
+    variantId: str,
+    req: VariantTweakRerenderRequest,
+) -> VideoVariant:
+    """P1/V3.1 审片室局部微调重渲（含乐观锁版本保护、草稿清空审核、已排期/已发布强制另存新版本与独立短码）"""
+    source = db.get(VideoVariant, variantId)
+    if not source:
+        raise ValueError(f"视频变体不存在: {variantId}")
+
+    # 1. 乐观版本号检查（过期编辑返回 409）
+    if req.expectedVersion is not None and source.versionNumber != req.expectedVersion:
+        raise RuntimeError(
+            f"VERSION_CONFLICT: 当前版本已更新至 v{source.versionNumber}（提交基于 v{req.expectedVersion}），请刷新后再编辑"
+        )
+
+    # 2. 检查是否已排期或已确认发布：锁定态绝不原地覆盖，必须派生新版本与全新追踪短码
+    isLocked, lockReason = isVariantLockedByScheduleOrPublication(db, source.id)
+    mustBranch = isLocked or req.saveAsNewVersion
+
+    if mustBranch:
+        existingCodes = {c.upper() for c in db.scalars(select(VideoVariant.trackingCode)).all() if c}
+        newCode = _newTrackingCode()
+        while newCode.upper() in existingCodes:
+            newCode = _newTrackingCode()
+
+        nextVer = (source.versionNumber or 1) + 1
+        oldCaption = re.sub(r"\s*\[MF-[A-Z0-9]{4,8}\]", "", source.publishCaption or "").strip()
+        target = VideoVariant(
+            trackingCode=newCode,
+            productId=source.productId,
+            accountId=source.accountId,
+            parentWinnerId=source.parentWinnerId,
+            parentVariantId=source.id,
+            versionNumber=nextVer,
+            experimentGroupId=source.experimentGroupId,
+            experimentLabel=(
+                f"{source.experimentLabel} · v{nextVer}" if source.experimentLabel else f"修订版 v{nextVer}"
+            ),
+            experimentVariable=source.experimentVariable,
+            lockedSpec=dict(source.lockedSpec or {}),
+            title=f"{source.title} (v{nextVer})",
+            styleTag=source.styleTag,
+            templateId=source.templateId,
+            combinationHash=hashlib.sha256(
+                f"branch:{source.id}:{newCode}:{uuid.uuid4().hex[:6]}".encode("utf-8")
+            ).hexdigest()[:16],
+            clipIds=list(source.clipIds or []),
+            perturbConfig=dict(source.perturbConfig or {}),
+            scenesDsl=json.loads(json.dumps(source.scenesDsl or {})),
+            publishCaption=f"{oldCaption} [{newCode}]" if oldCaption else f"{source.title} [{newCode}]",
+            publishHashtags=list(source.publishHashtags or []),
+            renderStatus="queued",
+            progress=5,
+            currentStep=f"由 {source.id} 派生新版本 v{nextVer} 准备重渲",
+            logs=[
+                f"[{datetime.now().strftime('%H:%M:%S')}] [版本保护] 原版本 {source.id}({lockReason or '主动另存'}) 已锁定保留，派生新版本 {newCode} (v{nextVer})"
+            ],
+            reviewStatus="pending",
+            reviewNote=f"由已锁定版本 {source.trackingCode} 另存派生（不继承原片归因数据）",
+            isDemo=source.isDemo,
+        )
+        db.add(target)
+        db.flush()
+    else:
+        target = source
+        target.versionNumber = (source.versionNumber or 1) + 1
+
+    if req.publishCaption is not None and req.publishCaption.strip():
+        cap, _ = sanitizeComplianceText(req.publishCaption.strip())
+        cap = re.sub(r"\s*\[MF-[A-Z0-9]{4,8}\]", "", cap).strip()
+        if target.trackingCode:
+            cap = f"{cap} [{target.trackingCode}]"
+        target.publishCaption = cap
+
+    if req.publishHashtags is not None:
+        target.publishHashtags = [str(t).replace("#", "").strip() for t in req.publishHashtags if str(t).strip()]
+
+    if req.templateId is not None:
+        target.templateId = req.templateId
+
+    perturb = dict(target.perturbConfig or {})
+    if req.bgmTrackId is not None:
+        perturb["bgmTrackId"] = req.bgmTrackId
+    if req.bgmTone is not None:
+        perturb["bgmTone"] = req.bgmTone
+    target.perturbConfig = perturb
+
+    if req.scenes is not None and len(req.scenes) > 0:
+        oldScenes = list((target.scenesDsl or {}).get("scenes", []))
+        newScenes: list[dict] = []
+        newClipIds: list[str] = []
+        for idx, item in enumerate(req.scenes):
+            oldTrans = oldScenes[idx].get("transitionOut") if idx < len(oldScenes) else TRANSITION_POOL[idx % len(TRANSITION_POOL)]
+            hl, _ = sanitizeComplianceText(item.headline.strip())
+            nar, _ = sanitizeComplianceText(item.narration.strip())
+            badge, _ = sanitizeComplianceText(item.badgeText.strip())
+            newScenes.append(
+                {
+                    "role": item.role,
+                    "headline": hl,
+                    "badgeText": badge[:12],
+                    "narration": nar,
+                    "clipId": item.clipId,
+                    "durationSec": item.durationSec,
+                    "transitionOut": oldTrans,
+                }
+            )
+            if item.clipId:
+                newClipIds.append(item.clipId)
+        target.scenesDsl = {"scenes": newScenes}
+        target.clipIds = newClipIds
+        target.combinationHash = hashlib.sha256(
+            f"tweak:{target.id}:{'-'.join(newClipIds)}:{uuid.uuid4().hex[:6]}".encode("utf-8")
+        ).hexdigest()[:16]
+
+    # 草稿或新版本重渲后一律清空审核状态回到 pending，必须重新审核才能导出
+    target.reviewStatus = "pending"
+    if not mustBranch:
+        target.reviewNote = f"草稿已局部微调重渲至 v{target.versionNumber}（原审核状态已清空需重审）"
+    logs = list(target.logs or [])
+    logs.append(f"[{datetime.now().strftime('%H:%M:%S')}] [局部微调] 更新分镜/镜头/BGM 参数并触发精准重渲 (v{target.versionNumber})")
+    target.logs = logs
+    db.commit()
+
+    await runHarnessClosedLoop(
+        db=db,
+        variantId=target.id,
+        maxRepairRounds=1,
+        passScoreThreshold=80.0,
+        fastPreview=req.fastPreview,
+        bgmTone=str(perturb.get("bgmTone") or "upbeat"),
+        triggerSource="manualTweak",
+        forceRerenderFirst=True,
+    )
+    db.refresh(target)
+    if target.videoUrl:
+        mp4File = settings.mediaDir / "renders" / Path(target.videoUrl).name
+        if mp4File.exists():
+            target.contentDigest = hashlib.sha256(mp4File.read_bytes()).hexdigest()[:32]
+            db.commit()
+            db.refresh(target)
+    return target

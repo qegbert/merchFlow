@@ -2,9 +2,10 @@
 
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowRight, Clapperboard, Cpu, PlaySquare } from 'lucide-react'
+import { ArrowRight, Clapperboard, Cpu, PlaySquare, Settings2 } from 'lucide-react'
 import { harnessApi } from './api/harnessApi'
 import { merchFlowApi } from './api/merchFlowApi'
+import { toolConfigApi } from './api/toolConfigApi'
 import { v2Api } from './api/v2Api'
 import { AiHubDialog } from './components/aiHubDialog'
 import { WorkspaceShell } from './components/workspaceShell'
@@ -15,7 +16,10 @@ import { CampaignStudioView } from './pages/campaignStudioView'
 import { HarnessLabView } from './pages/harnessLabView'
 import { OpsCockpitView } from './pages/opsCockpitView'
 import { ReviewScheduleView } from './pages/reviewScheduleView'
+import { SettingsToolsView } from './pages/settingsToolsView'
+import { TrendDiscoveryView } from './pages/trendDiscoveryView'
 import type { LlmTestResult, TtsPreviewResult } from './types/merchFlowTypes'
+import type { CustomToolInvokeResult } from './types/toolConfigTypes'
 import type { VideoAsrBreakdownResult } from './types/v2Types'
 
 export function App() {
@@ -29,8 +33,14 @@ export function App() {
   const [forkingId, setForkingId] = useState<string | null>(null)
   const [busyVerifyId, setBusyVerifyId] = useState<string | null>(null)
   const [busyRepairId, setBusyRepairId] = useState<string | null>(null)
+  const [busyTweakId, setBusyTweakId] = useState<string | null>(null)
+  const [adoptingTitle, setAdoptingTitle] = useState<string | null>(null)
   const [mcpCallResult, setMcpCallResult] = useState<Record<string, unknown> | null>(null)
   const [asrBreakdownResult, setAsrBreakdownResult] = useState<VideoAsrBreakdownResult | null>(null)
+  const [includeDemoAttr, setIncludeDemoAttr] = useState(false)
+  const [demoNotice, setDemoNotice] = useState<string | null>(null)
+  const [invokingToolId, setInvokingToolId] = useState<string | null>(null)
+  const [lastInvokeResult, setLastInvokeResult] = useState<CustomToolInvokeResult | null>(null)
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
 
   const notify = (type: 'ok' | 'err', text: string) => {
@@ -95,8 +105,13 @@ export function App() {
   })
 
   const attributionQuery = useQuery({
-    queryKey: ['v2Attribution'],
-    queryFn: v2Api.listAttribution,
+    queryKey: ['v2Attribution', includeDemoAttr],
+    queryFn: () => v2Api.listAttribution(includeDemoAttr),
+  })
+
+  const attributionSummaryQuery = useQuery({
+    queryKey: ['v2AttributionSummary', includeDemoAttr],
+    queryFn: () => v2Api.getAttributionSummary(includeDemoAttr),
   })
 
   const winningGenesQuery = useQuery({
@@ -107,6 +122,26 @@ export function App() {
   const asrStatusQuery = useQuery({
     queryKey: ['v2AsrStatus'],
     queryFn: v2Api.getAsrStatus,
+  })
+
+  const bgmTracksQuery = useQuery({
+    queryKey: ['v2BgmTracks'],
+    queryFn: v2Api.listBgmTracks,
+  })
+
+  const swapProvidersQuery = useQuery({
+    queryKey: ['v2CharacterSwap'],
+    queryFn: v2Api.listCharacterSwapProviders,
+  })
+
+  const searchProvidersQuery = useQuery({
+    queryKey: ['v2SearchProviders'],
+    queryFn: v2Api.listSearchProviders,
+  })
+
+  const discoveryRunsQuery = useQuery({
+    queryKey: ['v2DiscoveryRuns'],
+    queryFn: v2Api.listDiscoveryRuns,
   })
 
   const harnessOverviewQuery = useQuery({
@@ -130,6 +165,32 @@ export function App() {
     queryFn: harnessApi.getMcpMeta,
   })
 
+  // 统一配置与自由工具中心查询
+  const systemSettingsQuery = useQuery({
+    queryKey: ['systemToolSettings'],
+    queryFn: toolConfigApi.getSystemSettings,
+  })
+
+  const asrHubQuery = useQuery({
+    queryKey: ['asrHubProviders'],
+    queryFn: toolConfigApi.listAsrProviders,
+  })
+
+  const customToolsQuery = useQuery({
+    queryKey: ['customTools'],
+    queryFn: toolConfigApi.listCustomTools,
+  })
+
+  const customTemplatesQuery = useQuery({
+    queryKey: ['customToolTemplates'],
+    queryFn: toolConfigApi.listCustomToolTemplates,
+  })
+
+  const diagnosticsQuery = useQuery({
+    queryKey: ['envDiagnostics'],
+    queryFn: toolConfigApi.getDiagnostics,
+  })
+
   const products = productsQuery.data ?? []
   const accounts = accountsQuery.data ?? []
   const variants = variantsQuery.data ?? []
@@ -151,11 +212,20 @@ export function App() {
     void queryClient.invalidateQueries({ queryKey: ['v2Variants'] })
     void queryClient.invalidateQueries({ queryKey: ['v2Schedule'] })
     void queryClient.invalidateQueries({ queryKey: ['v2Attribution'] })
+    void queryClient.invalidateQueries({ queryKey: ['v2AttributionSummary'] })
     void queryClient.invalidateQueries({ queryKey: ['v2WinningGenes'] })
     void queryClient.invalidateQueries({ queryKey: ['v2AsrStatus'] })
+    void queryClient.invalidateQueries({ queryKey: ['v2BgmTracks'] })
+    void queryClient.invalidateQueries({ queryKey: ['v2CharacterSwap'] })
+    void queryClient.invalidateQueries({ queryKey: ['v2SearchProviders'] })
+    void queryClient.invalidateQueries({ queryKey: ['v2DiscoveryRuns'] })
     void queryClient.invalidateQueries({ queryKey: ['harnessOverview'] })
     void queryClient.invalidateQueries({ queryKey: ['harnessEvalPresets'] })
     void queryClient.invalidateQueries({ queryKey: ['harnessEvalRuns'] })
+    void queryClient.invalidateQueries({ queryKey: ['systemToolSettings'] })
+    void queryClient.invalidateQueries({ queryKey: ['asrHubProviders'] })
+    void queryClient.invalidateQueries({ queryKey: ['customTools'] })
+    void queryClient.invalidateQueries({ queryKey: ['envDiagnostics'] })
   }
 
   // AI Hub Mutations
@@ -297,6 +367,72 @@ export function App() {
     },
     onError: (e: Error) => notify('err', e.message),
   })
+  const uploadAvatarMut = useMutation({
+    mutationFn: ({ accountId, file }: { accountId: string; file: File }) =>
+      v2Api.uploadAccountAvatar(accountId, file),
+    onSuccess: (acc) => {
+      invalidateAll()
+      notify('ok', `账号「${acc.name}」已绑定专属主播形象图`)
+    },
+    onError: (e: Error) => notify('err', e.message),
+  })
+  const saveSwapCfgMut = useMutation({
+    mutationFn: v2Api.saveCharacterSwapConfig,
+    onSuccess: (res) => {
+      invalidateAll()
+      notify('ok', `视频换人引擎已切换为：${res.activeDisplayName}`)
+    },
+    onError: (e: Error) => notify('err', e.message),
+  })
+  const genSwapClipMut = useMutation({
+    mutationFn: v2Api.generateCharacterSwapClip,
+    onSuccess: (res) => {
+      invalidateAll()
+      notify('ok', res.message)
+    },
+    onError: (e: Error) => notify('err', e.message),
+  })
+  const saveSearchCfgMut = useMutation({
+    mutationFn: v2Api.saveSearchProviderConfig,
+    onSuccess: (res) => {
+      invalidateAll()
+      notify('ok', `联网搜索引擎已启用：${res.activeDisplayName}`)
+    },
+    onError: (e: Error) => notify('err', e.message),
+  })
+  const clearSearchCfgMut = useMutation({
+    mutationFn: v2Api.clearSearchProviderConfig,
+    onSuccess: () => {
+      invalidateAll()
+      notify('ok', '已清除该搜索引擎 API Key')
+    },
+    onError: (e: Error) => notify('err', e.message),
+  })
+  const runDiscoveryMut = useMutation({
+    mutationFn: v2Api.runTrendDiscovery,
+    onSuccess: (r) => {
+      invalidateAll()
+      notify('ok', `爆品调研完成：已统计 ${r.sourceCount} 条来源，提炼 ${r.candidates.length} 款候选爆品`)
+    },
+    onError: (e: Error) => notify('err', e.message),
+  })
+  const adoptCandidateMut = useMutation({
+    mutationFn: (payload: Parameters<typeof v2Api.adoptDiscoveredProduct>[0]) => {
+      setAdoptingTitle(payload.title)
+      return v2Api.adoptDiscoveredProduct(payload)
+    },
+    onSuccess: (res) => {
+      setAdoptingTitle(null)
+      invalidateAll()
+      setActiveProductId(res.productId)
+      setActiveRoute('campaigns')
+      notify('ok', `已将「${res.productTitle}」采纳入单品项目池（选品分 ${res.aiScore}）并跳转车间`)
+    },
+    onError: (e: Error) => {
+      setAdoptingTitle(null)
+      notify('err', e.message)
+    },
+  })
 
   // 商品与 5 桶镜头库 Mutations
   const importProdCsvMut = useMutation({
@@ -379,6 +515,46 @@ export function App() {
     },
     onError: (e: Error) => notify('err', e.message),
   })
+  const uploadBgmMut = useMutation({
+    mutationFn: (file: File) => v2Api.uploadBgmTrack(file),
+    onSuccess: (b) => {
+      invalidateAll()
+      notify('ok', `真实 BGM「${b.name}」已入曲库并设为默认（${b.durationSec}s）`)
+    },
+    onError: (e: Error) => notify('err', e.message),
+  })
+  const deleteBgmMut = useMutation({
+    mutationFn: v2Api.deleteBgmTrack,
+    onSuccess: () => {
+      invalidateAll()
+      notify('ok', 'BGM 曲目已删除')
+    },
+    onError: (e: Error) => notify('err', e.message),
+  })
+  const tweakVariantMut = useMutation({
+    mutationFn: ({
+      variantId,
+      payload,
+    }: {
+      variantId: string
+      payload: Parameters<typeof v2Api.tweakAndRerenderVariant>[1]
+    }) => {
+      setBusyTweakId(variantId)
+      return v2Api.tweakAndRerenderVariant(variantId, payload)
+    },
+    onSuccess: (v) => {
+      setBusyTweakId(null)
+      invalidateAll()
+      const branchHint = v.parentVariantId
+        ? `原已锁定版本保持不变，已另存为新版本 [${v.trackingCode}] v${v.versionNumber ?? 2}`
+        : `[${v.trackingCode}] 局部微调重渲完成 (v${v.versionNumber ?? 2}，已清空审核需重审)`
+      notify('ok', `${branchHint} · 7 维得分 ${(v.harnessScore ?? 0).toFixed(1)}`)
+    },
+    onError: (e: Error) => {
+      setBusyTweakId(null)
+      notify('err', e.message)
+    },
+  })
 
   // 矩阵混剪、追裂、审片、排期与复盘 Mutations
   const batchGenMut = useMutation({
@@ -456,20 +632,98 @@ export function App() {
     mutationFn: v2Api.addAttribution,
     onSuccess: (r) => {
       invalidateAll()
-      notify('ok', `已录入单视频效果数据（ROI ${r.roi}）`)
+      const roasText = r.roas != null ? `ROAS ${r.roas}` : r.roasReason || '无投放'
+      notify('ok', `已保存单日台账（${r.recordedDate} · ${roasText}）`)
     },
     onError: (e: Error) => notify('err', e.message),
   })
-  const importAttrCsvMut = useMutation({
-    mutationFn: v2Api.importAttributionCsv,
+  const startDemoMut = useMutation({
+    mutationFn: v2Api.startOfflineDemo,
+    onSuccess: (res) => {
+      invalidateAll()
+      setActiveProductId(res.demoProductId)
+      setDemoNotice(res.licenseNotice)
+      setActiveRoute('campaigns')
+      notify('ok', `离线演示空间已就绪（${res.demoProductTitle}，含 3 个差异开头，零外网请求）`)
+    },
+    onError: (e: Error) => notify('err', e.message),
+  })
+
+  // 统一配置与自由工具中心 Mutations
+  const saveSysSettingsMut = useMutation({
+    mutationFn: toolConfigApi.updateSystemSettings,
     onSuccess: (res) => {
       invalidateAll()
       notify(
         'ok',
-        `报表自动对账完成：共 ${res.totalRows} 行，精准匹配回 ${res.matchedCount} 条 Video ID`,
+        res.featureFlags.enableOfflineOnlyMode
+          ? '系统参数已生效（已开启纯离线隐私模式，禁止外网请求）'
+          : '系统运行参数与模块开关已保存并实时生效',
       )
     },
     onError: (e: Error) => notify('err', e.message),
+  })
+  const saveAsrMut = useMutation({
+    mutationFn: toolConfigApi.saveAsrProvider,
+    onSuccess: (res) => {
+      invalidateAll()
+      notify('ok', `ASR 语音转写已切换为：${res.activeDisplayName} (${res.activeModel})`)
+    },
+    onError: (e: Error) => notify('err', e.message),
+  })
+  const clearAsrMut = useMutation({
+    mutationFn: toolConfigApi.clearAsrProvider,
+    onSuccess: () => {
+      invalidateAll()
+      notify('ok', '已清除该 ASR 引擎密钥并恢复默认')
+    },
+    onError: (e: Error) => notify('err', e.message),
+  })
+  const createCustomToolMut = useMutation({
+    mutationFn: toolConfigApi.createCustomTool,
+    onSuccess: (t) => {
+      invalidateAll()
+      notify('ok', `自定义工具「${t.name}」已注册（标识 ${t.toolKey}）`)
+    },
+    onError: (e: Error) => notify('err', e.message),
+  })
+  const updateCustomToolMut = useMutation({
+    mutationFn: ({
+      toolId,
+      payload,
+    }: {
+      toolId: string
+      payload: Parameters<typeof toolConfigApi.updateCustomTool>[1]
+    }) => toolConfigApi.updateCustomTool(toolId, payload),
+    onSuccess: (t) => {
+      invalidateAll()
+      notify('ok', `自定义工具「${t.name}」已更新`)
+    },
+    onError: (e: Error) => notify('err', e.message),
+  })
+  const deleteCustomToolMut = useMutation({
+    mutationFn: toolConfigApi.deleteCustomTool,
+    onSuccess: () => {
+      invalidateAll()
+      notify('ok', '自定义工具已删除')
+    },
+    onError: (e: Error) => notify('err', e.message),
+  })
+  const invokeCustomToolMut = useMutation({
+    mutationFn: ({ toolId, dryRun }: { toolId: string; dryRun: boolean }) => {
+      setInvokingToolId(toolId)
+      return toolConfigApi.invokeCustomTool(toolId, { dryRun })
+    },
+    onSuccess: (res) => {
+      setInvokingToolId(null)
+      setLastInvokeResult(res)
+      invalidateAll()
+      notify(res.ok ? 'ok' : 'err', `${res.toolName}：${res.message}`)
+    },
+    onError: (e: Error) => {
+      setInvokingToolId(null)
+      notify('err', e.message)
+    },
   })
 
   // V3 Agent Harness Mutations
@@ -589,6 +843,14 @@ export function App() {
       )}
       <button
         type="button"
+        onClick={() => setActiveRoute('settings')}
+        className="inline-flex items-center gap-1.5 rounded-lg border border-[#e4e4de] bg-white px-3 py-1.5 text-xs font-semibold text-[#141413] hover:bg-[#f5f5f2]"
+      >
+        <Settings2 className="h-3.5 w-3.5 text-[#ea580c]" />
+        <span className="hidden sm:inline">工具配置</span>
+      </button>
+      <button
+        type="button"
         onClick={() => {
           setAiHubInitialTab('tts')
           setAiHubOpen(true)
@@ -600,6 +862,30 @@ export function App() {
       </button>
     </>
   )
+
+  const activeProductIsDemo = Boolean(products.find((p) => p.id === activeProductId)?.isDemo === 1)
+  const demoBannerNode =
+    activeProductIsDemo || demoNotice ? (
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#fde68a] bg-[#fffbeb] px-4 py-1.5 text-[11px] text-[#92400e] sm:px-6">
+        <div className="flex items-center gap-2">
+          <span className="rounded bg-[#92400e] px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+            演示隔离模式
+          </span>
+          <span>
+            当前为离线演示素材空间（零外网请求，不进入正式店铺经营排名与推荐）。
+          </span>
+        </div>
+        {demoNotice && (
+          <button
+            type="button"
+            onClick={() => setDemoNotice(null)}
+            className="font-semibold underline hover:text-[#78350f]"
+          >
+            关闭提示
+          </button>
+        )}
+      </div>
+    ) : null
 
   return (
     <>
@@ -614,7 +900,9 @@ export function App() {
           activeRendering: cockpitQuery.data?.activeRenderingCount ?? 0,
           needsAttention: harnessOverviewQuery.data?.needsAttentionCount ?? 0,
           evalRunsCount: (evalRunsQuery.data ?? []).length,
+          customToolsCount: (customToolsQuery.data ?? []).filter((t) => t.enabled).length,
         }}
+        featureFlags={systemSettingsQuery.data?.featureFlags}
         modelStatus={{
           llmActive: Boolean(llmProvidersQuery.data?.usingExternalLlm),
           llmLabel: llmProvidersQuery.data?.usingExternalLlm
@@ -631,14 +919,33 @@ export function App() {
           setAiHubOpen(true)
         }}
         topActions={renderTopActions()}
+        demoBanner={demoBannerNode}
       >
         {activeRoute === 'cockpit' && (
           <OpsCockpitView
             cockpit={cockpitQuery.data}
             loading={cockpitQuery.isLoading}
             forkingId={forkingId}
+            startingDemo={startDemoMut.isPending}
             onNavigate={(t) => setActiveRoute(t)}
             onForkWinner={(vid) => forkWinnerMut.mutate(vid)}
+            onStartOfflineDemo={async () => {
+              await startDemoMut.mutateAsync()
+            }}
+          />
+        )}
+
+        {activeRoute === 'discovery' && (
+          <TrendDiscoveryView
+            searchOverview={searchProvidersQuery.data}
+            runs={discoveryRunsQuery.data ?? []}
+            savingSearchCfg={saveSearchCfgMut.isPending}
+            runningDiscovery={runDiscoveryMut.isPending}
+            adoptingTitle={adoptingTitle}
+            onSaveSearchConfig={(p) => saveSearchCfgMut.mutate(p)}
+            onClearSearchConfig={(id) => clearSearchCfgMut.mutate(id)}
+            onRunDiscovery={(p) => runDiscoveryMut.mutate(p)}
+            onAdoptCandidate={(p) => adoptCandidateMut.mutate(p)}
           />
         )}
 
@@ -652,6 +959,7 @@ export function App() {
             onUpdateAccount={(id, payload) => updateAccMut.mutate({ id, payload })}
             onToggleAccount={(id) => toggleAccMut.mutate(id)}
             onDeleteAccount={(id) => deleteAccMut.mutate(id)}
+            onUploadAvatar={(accountId, file) => uploadAvatarMut.mutate({ accountId, file })}
             onOpenTtsHub={() => {
               setAiHubInitialTab('tts')
               setAiHubOpen(true)
@@ -665,17 +973,28 @@ export function App() {
             activeProductId={activeProductId}
             accounts={accounts}
             clips={clipsQuery.data ?? []}
+            bgmTracks={bgmTracksQuery.data ?? []}
             variants={variants}
             templates={metaQuery.data?.templates ?? []}
             buckets={metaQuery.data?.buckets ?? []}
             videoOverview={videoHubQuery.data}
+            swapOverview={swapProvidersQuery.data}
             asrStatus={asrStatusQuery.data}
             asrBreakdownResult={asrBreakdownResult}
             uploadingClip={uploadClipMut.isPending}
+            uploadingBgm={uploadBgmMut.isPending}
             splittingVideo={splitVideoMut.isPending}
             breakingDownVideo={breakdownVideoMut.isPending}
             generatingAiClip={genAiClipMut.isPending}
+            generatingSwap={genSwapClipMut.isPending}
+            savingSwapConfig={saveSwapCfgMut.isPending}
             generatingMatrix={batchGenMut.isPending}
+            enableCharacterSwap={systemSettingsQuery.data?.featureFlags.enableCharacterSwap ?? true}
+            onUploadBgm={(f) => uploadBgmMut.mutate(f)}
+            onDeleteBgm={(id) => deleteBgmMut.mutate(id)}
+            onSaveSwapConfig={(p) => saveSwapCfgMut.mutate(p)}
+            onGenerateSwapClip={(p) => genSwapClipMut.mutate(p)}
+            onCopySuccess={(msg) => notify('ok', msg)}
             onOpenVideoModelHub={() => {
               setAiHubInitialTab('video')
               setAiHubOpen(true)
@@ -694,6 +1013,14 @@ export function App() {
             onMoveClipBucket={(clipId, bucketType) => moveClipMut.mutate({ clipId, bucketType })}
             onDeleteClip={(clipId) => deleteClipMut.mutate(clipId)}
             onBatchGenerateMatrix={(payload) => batchGenMut.mutate(payload)}
+            onExperimentCreated={(group) => {
+              invalidateAll()
+              setActiveRoute('review')
+              notify(
+                'ok',
+                `单变量对照实验「${group.name}」已生成 ${group.variants.length} 版（每版独立短码），可在审片室点击「并排对照实验组」查看`,
+              )
+            }}
             onGoReview={() => setActiveRoute('review')}
           />
         )}
@@ -703,19 +1030,24 @@ export function App() {
             mode={activeRoute}
             variants={variants}
             accounts={accounts}
+            bgmTracks={bgmTracksQuery.data ?? []}
             scheduleSlots={scheduleQuery.data ?? []}
             busyAutoFill={autoFillMut.isPending}
             busyExport={exportScheduleMut.isPending}
             busyRepairId={busyRepairId}
+            busyTweakId={busyTweakId}
             onReviewVariant={(id, reviewStatus, reviewNote) =>
               reviewMut.mutate({ id, reviewStatus, reviewNote })
             }
             onRepairVariant={(id, humanFeedback) =>
               repairVariantMut.mutate({ variantId: id, forceRerenderFirst: false, humanFeedback })
             }
+            onTweakVariant={(variantId, payload) => tweakVariantMut.mutate({ variantId, payload })}
             onAutoFillSchedule={() => autoFillMut.mutate()}
             onDeleteSlot={(id) => deleteSlotMut.mutate(id)}
             onExportTodayBundles={(d) => exportScheduleMut.mutate(d)}
+            onPublicationConfirmed={() => invalidateAll()}
+            onNotify={(msg) => notify('ok', msg)}
           />
         )}
 
@@ -724,12 +1056,81 @@ export function App() {
             variants={variants}
             accounts={accounts}
             performances={attributionQuery.data ?? []}
+            summary={attributionSummaryQuery.data}
             winningGenes={winningGenesQuery.data}
+            includeDemo={includeDemoAttr}
+            onToggleIncludeDemo={(next) => setIncludeDemoAttr(next)}
             forkingId={forkingId}
-            importingCsv={importAttrCsvMut.isPending}
-            onImportCsv={(f) => importAttrCsvMut.mutate(f)}
             onRecordPerformance={(p) => addAttrMut.mutate(p)}
             onForkWinner={(vid) => forkWinnerMut.mutate(vid)}
+            onDataChanged={() => invalidateAll()}
+            onNotify={(msg) => notify('ok', msg)}
+          />
+        )}
+
+        {activeRoute === 'settings' && (
+          <SettingsToolsView
+            systemSettings={systemSettingsQuery.data}
+            diagnostics={diagnosticsQuery.data}
+            asrOverview={asrHubQuery.data}
+            llmOverview={llmProvidersQuery.data}
+            ttsOverview={ttsHubQuery.data}
+            videoOverview={videoHubQuery.data}
+            swapOverview={swapProvidersQuery.data}
+            searchOverview={searchProvidersQuery.data}
+            customTools={customToolsQuery.data ?? []}
+            customTemplates={customTemplatesQuery.data ?? []}
+            savingSystem={saveSysSettingsMut.isPending}
+            savingAsr={saveAsrMut.isPending}
+            savingSwap={saveSwapCfgMut.isPending}
+            savingSearch={saveSearchCfgMut.isPending}
+            savingCustomTool={createCustomToolMut.isPending || updateCustomToolMut.isPending}
+            invokingToolId={invokingToolId}
+            lastInvokeResult={lastInvokeResult}
+            onRefreshDiagnostics={() => void diagnosticsQuery.refetch()}
+            onOpenAiHub={(tab) => {
+              setAiHubInitialTab(tab)
+              setAiHubOpen(true)
+            }}
+            onSaveSystemSettings={(p) => saveSysSettingsMut.mutate(p)}
+            onSaveAsrProvider={(p) => saveAsrMut.mutate(p)}
+            onClearAsrProvider={(id) => clearAsrMut.mutate(id)}
+            onSaveSwapConfig={(p) => saveSwapCfgMut.mutate(p)}
+            onSaveSearchConfig={(p) => saveSearchCfgMut.mutate(p)}
+            onClearSearchConfig={(id) => clearSearchCfgMut.mutate(id)}
+            onCreateCustomTool={(p) => createCustomToolMut.mutate(p)}
+            onUpdateCustomTool={(toolId, payload) => updateCustomToolMut.mutate({ toolId, payload })}
+            onDeleteCustomTool={(id) => deleteCustomToolMut.mutate(id)}
+            onInvokeCustomTool={(toolId, dryRun) => invokeCustomToolMut.mutate({ toolId, dryRun })}
+            onExportConfig={async () => {
+              try {
+                const bundle = await toolConfigApi.exportConfig()
+                const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+                  type: 'application/json;charset=utf-8;',
+                })
+                const url = URL.createObjectURL(blob)
+                const link = document.createElement('a')
+                link.href = url
+                link.download = `merchFlow_config_${new Date().toISOString().slice(0, 10)}.json`
+                link.click()
+                URL.revokeObjectURL(url)
+                notify('ok', '脱敏配置 JSON 已导出（已自动剥离所有 API Key 与敏感 Token）')
+              } catch (err) {
+                notify('err', err instanceof Error ? err.message : '配置导出失败')
+              }
+            }}
+            onImportConfig={async (bundle, overwriteExistingTools) => {
+              try {
+                const res = await toolConfigApi.importConfig(bundle, overwriteExistingTools)
+                invalidateAll()
+                notify(
+                  'ok',
+                  `配置导入完成：已更新运行参数，导入自定义工具 ${res.importedCustomTools} 个（跳过 ${res.skippedCustomTools} 个）`,
+                )
+              } catch (err) {
+                notify('err', err instanceof Error ? err.message : '配置导入失败')
+              }
+            }}
           />
         )}
 

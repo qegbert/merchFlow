@@ -136,7 +136,15 @@ def buildArgParser() -> argparse.ArgumentParser:
     pEvalSuite.add_argument("--no-repair", action="store_true")
     pEvalSub.add_parser("list", parents=[jsonParent], help="列出历史 Eval 评测记录")
 
-    # 10. mcp
+    # 10. discover（P3 AI 联网搜索爆品与痛点统计）
+    pDisc = sub.add_parser("discover", parents=[jsonParent], help="AI 联网搜索爆品趋势与消费者痛点交叉统计")
+    pDisc.add_argument("--keyword", required=True, help="调研关键词")
+    pDisc.add_argument("--category", default="居家百货")
+    pDisc.add_argument("--price-min", type=float, default=15.0)
+    pDisc.add_argument("--price-max", type=float, default=99.0)
+    pDisc.add_argument("--corpus", default="", help="可选：粘贴公开评测/榜单文本做离线交叉统计")
+
+    # 11. mcp
     sub.add_parser("mcp", help="启动标准 stdio MCP Server（供 Claude Code / Cursor / Antigravity 连接）")
 
     return parser
@@ -151,6 +159,22 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     try:
+        if args.command == "discover":
+            res = asyncio.run(
+                executeMcpTool(
+                    "merchflow_discover_trends",
+                    {
+                        "category": args.category,
+                        "keyword": args.keyword,
+                        "priceMin": args.price_min,
+                        "priceMax": args.price_max,
+                        "manualCorpus": args.corpus,
+                    },
+                )
+            )
+            _emit(res, args.asJson)
+            return 0
+
         if args.command == "status":
             res = asyncio.run(executeMcpTool("merchflow_overview", {}))
             _emit(res, args.asJson)

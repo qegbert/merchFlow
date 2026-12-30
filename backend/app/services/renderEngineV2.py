@@ -231,6 +231,8 @@ def compileV2MatrixVideo(
     ttsVoice: str = "冰糖",
     ttsDesignPrompt: str = "",
     bgmTone: str = "upbeat",
+    bgmTrackPath: Path | None = None,
+    bgmTrackLabel: str = "",
     perturbConfig: dict | None = None,
     fastPreview: bool = True,
 ) -> V2CompiledPlan:
@@ -284,11 +286,13 @@ def compileV2MatrixVideo(
             topIdx = nextIdx
             nextIdx += 1
             if clipExists and clipType == "video":
-                inputs.extend(["-stream_loop", "-1", "-t", f"{sceneDur:.2f}", "-i", clipPathStr])
+                srcReadDur = sceneDur * max(speedFactor, 1.0) + 1.0
+                inputs.extend(["-stream_loop", "-1", "-t", f"{srcReadDur:.3f}", "-i", clipPathStr])
                 filterParts.append(
-                    f"[{topIdx}:v]fps={fps},setpts=PTS/{speedFactor:.3f},"
+                    f"[{topIdx}:v]setpts=(PTS-STARTPTS)/{speedFactor:.3f},fps={fps},"
                     f"scale={width}:{halfH}:force_original_aspect_ratio=increase,"
-                    f"crop={width}:{halfH},eq=brightness={brightness:.3f}:saturation={saturation:.2f},setsar=1[top{idx}]"
+                    f"crop={width}:{halfH},eq=brightness={brightness:.3f}:saturation={saturation:.2f},"
+                    f"tpad=stop_mode=clone:stop_duration=1.0,trim=duration={sceneDur:.3f},setpts=PTS-STARTPTS,setsar=1[top{idx}]"
                 )
             else:
                 topPng = workDir / f"split_top_{idx}.png"
@@ -296,9 +300,10 @@ def compileV2MatrixVideo(
                     _preparePhotoForFullScreen(Path(clipPathStr), topPng, width, halfH, zoomFactor)
                 else:
                     _generateSceneBackground(topPng, width, halfH, ["#1C1917", "#292524"], accentHex, idx)
-                inputs.extend(["-loop", "1", "-t", f"{sceneDur:.2f}", "-i", str(topPng)])
+                inputs.extend(["-loop", "1", "-t", f"{sceneDur:.3f}", "-i", str(topPng)])
                 filterParts.append(
-                    f"[{topIdx}:v]fps={fps},crop={width}:{halfH}:x='(iw-{width})/2':y='(ih-{halfH})/2',setsar=1[top{idx}]"
+                    f"[{topIdx}:v]fps={fps},crop={width}:{halfH}:x='(iw-{width})/2':y='(ih-{halfH})/2',"
+                    f"trim=duration={sceneDur:.3f},setpts=PTS-STARTPTS,setsar=1[top{idx}]"
                 )
 
             # 下半屏优先取对比镜头（如果绑定了 secondaryClipFilePath）否则用同镜头放大特写
@@ -308,11 +313,13 @@ def compileV2MatrixVideo(
             botIdx = nextIdx
             nextIdx += 1
             if botExists and botType == "video":
-                inputs.extend(["-stream_loop", "-1", "-t", f"{sceneDur:.2f}", "-i", botPathStr])
+                srcReadDur = sceneDur * max(speedFactor, 1.0) + 1.0
+                inputs.extend(["-stream_loop", "-1", "-t", f"{srcReadDur:.3f}", "-i", botPathStr])
                 filterParts.append(
-                    f"[{botIdx}:v]fps={fps},setpts=PTS/{speedFactor:.3f},"
+                    f"[{botIdx}:v]setpts=(PTS-STARTPTS)/{speedFactor:.3f},fps={fps},"
                     f"scale={int(width * 1.1)}:{int(halfH * 1.1)}:force_original_aspect_ratio=increase,"
-                    f"crop={width}:{halfH},setsar=1[bot{idx}]"
+                    f"crop={width}:{halfH},tpad=stop_mode=clone:stop_duration=1.0,"
+                    f"trim=duration={sceneDur:.3f},setpts=PTS-STARTPTS,setsar=1[bot{idx}]"
                 )
             else:
                 botPng = workDir / f"split_bot_{idx}.png"
@@ -320,24 +327,27 @@ def compileV2MatrixVideo(
                     _preparePhotoForFullScreen(Path(botPathStr), botPng, width, halfH, zoomFactor + 0.08)
                 else:
                     _generateSceneBackground(botPng, width, halfH, ["#0F172A", "#1E293B"], accentHex, idx + 2)
-                inputs.extend(["-loop", "1", "-t", f"{sceneDur:.2f}", "-i", str(botPng)])
+                inputs.extend(["-loop", "1", "-t", f"{sceneDur:.3f}", "-i", str(botPng)])
                 filterParts.append(
-                    f"[{botIdx}:v]fps={fps},crop={width}:{halfH}:x='(iw-{width})/2':y='(ih-{halfH})/2',setsar=1[bot{idx}]"
+                    f"[{botIdx}:v]fps={fps},crop={width}:{halfH}:x='(iw-{width})/2':y='(ih-{halfH})/2',"
+                    f"trim=duration={sceneDur:.3f},setpts=PTS-STARTPTS,setsar=1[bot{idx}]"
                 )
             filterParts.append(f"[top{idx}][bot{idx}]vstack=inputs=2{bgLabel}")
         else:
             srcIdx = nextIdx
             nextIdx += 1
             if clipExists and clipType == "video":
-                # 真实实拍视频 + 矩阵去重微扰动（微变速 + 微放大裁切 + 轻微调色）
+                # 真实实拍视频 + 矩阵去重微扰动（先按变速补偿预读，再精裁至精确分镜时长，防止 xfade 偏移截断）
                 scaledW = int(width * zoomFactor)
                 scaledH = int(height * zoomFactor)
-                inputs.extend(["-stream_loop", "-1", "-t", f"{sceneDur:.2f}", "-i", clipPathStr])
+                srcReadDur = sceneDur * max(speedFactor, 1.0) + 1.0
+                inputs.extend(["-stream_loop", "-1", "-t", f"{srcReadDur:.3f}", "-i", clipPathStr])
                 filterParts.append(
-                    f"[{srcIdx}:v]fps={fps},setpts=PTS/{speedFactor:.3f},"
+                    f"[{srcIdx}:v]setpts=(PTS-STARTPTS)/{speedFactor:.3f},fps={fps},"
                     f"scale={scaledW}:{scaledH}:force_original_aspect_ratio=increase,"
                     f"crop={width}:{height}:x='(iw-{width})/2':y='(ih-{height})/2',"
-                    f"eq=brightness={brightness:.3f}:saturation={saturation:.2f},setsar=1{bgLabel}"
+                    f"eq=brightness={brightness:.3f}:saturation={saturation:.2f},"
+                    f"tpad=stop_mode=clone:stop_duration=1.0,trim=duration={sceneDur:.3f},setpts=PTS-STARTPTS,setsar=1{bgLabel}"
                 )
             else:
                 bgPng = workDir / f"full_bg_{idx}.png"
@@ -346,12 +356,13 @@ def compileV2MatrixVideo(
                 else:
                     palette = scene.get("bgPalette") or ["#18181B", "#27272A"]
                     _generateSceneBackground(bgPng, width, height, palette, accentHex, idx)
-                inputs.extend(["-loop", "1", "-t", f"{sceneDur:.2f}", "-i", str(bgPng)])
+                inputs.extend(["-loop", "1", "-t", f"{sceneDur:.3f}", "-i", str(bgPng)])
                 driftX = f"(iw-{width})/2 + ((iw-{width})/3)*sin(t*0.65+{idx})"
                 driftY = f"(ih-{height})/2 + ((ih-{height})/3)*cos(t*0.5+{idx})"
                 filterParts.append(
                     f"[{srcIdx}:v]fps={fps},crop={width}:{height}:x='{driftX}':y='{driftY}',"
-                    f"eq=brightness={brightness:.3f}:saturation={saturation:.2f},setsar=1{bgLabel}"
+                    f"eq=brightness={brightness:.3f}:saturation={saturation:.2f},"
+                    f"trim=duration={sceneDur:.3f},setpts=PTS-STARTPTS,setsar=1{bgLabel}"
                 )
 
         # B. 叠加顶部无遮挡钩子条与轻量价格微标
@@ -368,7 +379,7 @@ def compileV2MatrixVideo(
         )
         chromeIdx = nextIdx
         nextIdx += 1
-        inputs.extend(["-loop", "1", "-t", f"{sceneDur:.2f}", "-i", str(chromePng)])
+        inputs.extend(["-loop", "1", "-t", f"{sceneDur:.3f}", "-i", str(chromePng)])
         currStream = f"[ch{idx}]"
         filterParts.append(f"{bgLabel}[{chromeIdx}:v]overlay=0:0:shortest=1{currStream}")
 
@@ -387,7 +398,7 @@ def compileV2MatrixVideo(
             )
             subIdx = nextIdx
             nextIdx += 1
-            inputs.extend(["-loop", "1", "-t", f"{sceneDur:.2f}", "-i", str(subPng)])
+            inputs.extend(["-loop", "1", "-t", f"{sceneDur:.3f}", "-i", str(subPng)])
 
             segSpan = sceneDur * (max(len(phrase), 1) / totalChars)
             tStart = cursorT
@@ -421,16 +432,39 @@ def compileV2MatrixVideo(
             elapsed = offset + alignedDurations[idx]
         finalVideoLabel = prevLabel
 
-    # 3. 音频闪避混音与响度标准化
-    bgmPath = workDir / "bgm_v2.wav"
-    _synthesizeBgmTrack(bgmPath, totalDurationSec + 0.5, bgmTone)
+    # 3. 音频闪避混音与响度标准化（优先使用曲库真实 BGM 音频，未上传时兜底内置合成节拍）
     voiceIdx = nextIdx
     bgmIdx = nextIdx + 1
-    inputs.extend(["-i", str(audioRes.voiceTrackPath), "-i", str(bgmPath)])
+    useRealBgm = bool(bgmTrackPath and bgmTrackPath.exists())
+    if useRealBgm:
+        inputs.extend(
+            [
+                "-i",
+                str(audioRes.voiceTrackPath),
+                "-stream_loop",
+                "-1",
+                "-t",
+                f"{totalDurationSec + 0.5:.2f}",
+                "-i",
+                str(bgmTrackPath),
+            ]
+        )
+        bgmDisplay = bgmTrackLabel or bgmTrackPath.name
+        bgmPreFilter = f"[{bgmIdx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,volume=0.35[bgm_norm]"
+        bgmInputLabel = "[bgm_norm]"
+    else:
+        bgmPath = workDir / "bgm_v2.wav"
+        _synthesizeBgmTrack(bgmPath, totalDurationSec + 0.5, bgmTone)
+        inputs.extend(["-i", str(audioRes.voiceTrackPath), "-i", str(bgmPath)])
+        bgmDisplay = f"synth:{bgmTone}"
+        bgmPreFilter = ""
+        bgmInputLabel = f"[{bgmIdx}:a]"
 
     filterParts.append(f"[{voiceIdx}:a]asplit=2[voice_main][voice_sc]")
+    if bgmPreFilter:
+        filterParts.append(bgmPreFilter)
     filterParts.append(
-        f"[{bgmIdx}:a][voice_sc]sidechaincompress=threshold=0.05:ratio=6:attack=25:release=240[bgm_ducked]"
+        f"{bgmInputLabel}[voice_sc]sidechaincompress=threshold=0.05:ratio=6:attack=25:release=240[bgm_ducked]"
     )
     filterParts.append(
         "[voice_main][bgm_ducked]amix=inputs=2:duration=first:dropout_transition=2,"
@@ -469,7 +503,7 @@ def compileV2MatrixVideo(
 
     display = (
         f"ffmpeg -y [V2无遮挡:{templateId} | 实拍镜头x{realClipCount} | {totalCaptions}句粗描边动态字幕 | "
-        f"去重:{speedFactor:.2f}x/{zoomFactor:.2f}x | 语音:{audioRes.providerUsed}] -> {outputVideoPath.name}"
+        f"BGM:{bgmDisplay} | 去重:{speedFactor:.2f}x/{zoomFactor:.2f}x | 语音:{audioRes.providerUsed}] -> {outputVideoPath.name}"
     )
 
     return V2CompiledPlan(

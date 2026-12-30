@@ -202,10 +202,16 @@ def getPresetOrRaise(providerId: str) -> dict:
 
 
 def resolveActiveLlmConfig(db: Session | None = None) -> ResolvedLlmConfig | None:
-    """解析当前激活的大模型配置：优先读取数据库可视化配置，其次回退环境变量"""
+    """解析当前激活的大模型配置：若开启纯离线隐私模式则强制走本地基线，否则优先读数据库再读环境变量"""
     ownSession = db is None
     session = db if db is not None else SessionLocal()
     try:
+        from app.models.entities import SystemToolSetting
+
+        sysRow = session.get(SystemToolSetting, "global")
+        if sysRow and isinstance(sysRow.featureFlags, dict) and sysRow.featureFlags.get("enableOfflineOnlyMode"):
+            return None
+
         activeRow = session.scalars(
             select(LlmProviderConfig).where(LlmProviderConfig.isActive == 1).limit(1)
         ).first()

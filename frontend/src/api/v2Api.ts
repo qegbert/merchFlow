@@ -5,10 +5,24 @@ import type {
   AccountProfileItem,
   AccountSavePayload,
   AsrProviderStatus,
+  AttributionSummaryMetrics,
+  BgmTrackItem,
   BucketType,
+  CharacterSwapOverview,
   ClipBucketAssetItem,
+  DemoStartResult,
+  ExperimentGroupItem,
+  ExperimentPreviewResult,
+  ExperimentReportResult,
+  ImportBatchCommitResult,
+  ImportBatchPreviewResult,
+  ImportBatchSummaryItem,
+  ImportBatchUndoResult,
   OpsCockpitOverview,
+  PublicationRecordItem,
   ScheduleSlotItem,
+  SearchProvidersOverview,
+  TrendDiscoveryRunItem,
   TtsHubOverview,
   V2TemplateMeta,
   VideoAsrBreakdownResult,
@@ -119,6 +133,15 @@ export const v2Api = {
       method: 'DELETE',
     }),
 
+  uploadAccountAvatar: (accountId: string, file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return reqJson<AccountProfileItem>(`/v2/accounts/${encodeURIComponent(accountId)}/avatar`, {
+      method: 'POST',
+      body: fd,
+    })
+  },
+
   // 5 槽位分桶镜头库 & 长原片自动切镜
   listCampaignClips: (productId: string) =>
     reqJson<ClipBucketAssetItem[]>(`/v2/campaigns/${encodeURIComponent(productId)}/clips`),
@@ -187,6 +210,7 @@ export const v2Api = {
     countPerAccount: number
     templateOverride: 'accountDefault' | 'hookTopBarV2' | 'cleanFullScreenV2' | 'beforeAfterSplitV2'
     bgmTone: 'upbeat' | 'warm' | 'minimal'
+    bgmTrackId?: string
     enableAntiDupPerturb: boolean
     fastPreview: boolean
   }) =>
@@ -213,6 +237,52 @@ export const v2Api = {
       body: JSON.stringify(payload),
     }),
 
+  tweakAndRerenderVariant: (
+    variantId: string,
+    payload: {
+      publishCaption?: string
+      templateId?: 'hookTopBarV2' | 'cleanFullScreenV2' | 'beforeAfterSplitV2'
+      bgmTrackId?: string
+      bgmTone?: 'upbeat' | 'warm' | 'minimal'
+      scenes?: Array<{
+        role: string
+        headline: string
+        badgeText: string
+        narration: string
+        clipId?: string | null
+        durationSec?: number
+      }>
+      expectedVersion?: number
+      saveAsNewVersion?: boolean
+      fastPreview?: boolean
+    },
+  ) =>
+    reqJson<VideoVariantItem>(`/v2/variants/${encodeURIComponent(variantId)}/tweakAndRerender`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // P1 真实带货 BGM 音频曲库
+  listBgmTracks: () => reqJson<BgmTrackItem[]>('/v2/bgm'),
+
+  uploadBgmTrack: (file: File, name = '', category = 'upbeat', setAsDefault = true) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    fd.append('name', name)
+    fd.append('category', category)
+    fd.append('setAsDefault', String(setAsDefault))
+    return reqJson<BgmTrackItem>('/v2/bgm/upload', { method: 'POST', body: fd })
+  },
+
+  setDefaultBgmTrack: (trackId: string) =>
+    reqJson<BgmTrackItem>(`/v2/bgm/${encodeURIComponent(trackId)}/default`, { method: 'POST' }),
+
+  deleteBgmTrack: (trackId: string) =>
+    reqJson<{ deleted: boolean }>(`/v2/bgm/${encodeURIComponent(trackId)}`, { method: 'DELETE' }),
+
+  getScheduleZipUrl: (publishDate?: string) =>
+    `${API_BASE}/v2/schedule/exportZip${publishDate ? `?publishDate=${encodeURIComponent(publishDate)}` : ''}`,
+
   // 错峰排期日历与结构化导出
   listSchedule: (startDate?: string) =>
     reqJson<ScheduleSlotItem[]>(
@@ -236,8 +306,12 @@ export const v2Api = {
       { method: 'POST' },
     ),
 
-  // 单视频真实归因与原样 CSV 自动对账
-  listAttribution: () => reqJson<VideoPerformanceItem[]>('/v2/attribution'),
+  // 单视频真实归因与 V3.1 严谨 CSV 预览 / 确认 / 撤销
+  listAttribution: (includeDemo = false) =>
+    reqJson<VideoPerformanceItem[]>(`/v2/attribution${includeDemo ? '?includeDemo=true' : ''}`),
+
+  getAttributionSummary: (includeDemo = false) =>
+    reqJson<AttributionSummaryMetrics>(`/v2/attribution/summary${includeDemo ? '?includeDemo=true' : ''}`),
 
   getWinningGenes: (productId?: string) =>
     reqJson<WinningGeneInsights>(
@@ -246,19 +320,131 @@ export const v2Api = {
 
   addAttribution: (payload: {
     videoVariantId: string
+    recordedDate?: string
+    platform?: string
+    accountId?: string
     impressions: number
     hookRetention3s: number
     completionRate: number
     clicks: number
     orders: number
     gmv: number
-    adSpend: number
+    adSpend: number | null
+    spendMissing?: boolean
     sourceLabel?: string
   }) =>
     reqJson<VideoPerformanceItem>('/v2/attribution', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  previewAttributionCsv: (params: {
+    file?: File
+    csvText?: string
+    platform?: string
+    accountId?: string
+    sourceLabel?: string
+    isDemo?: boolean
+  }) => {
+    const fd = new FormData()
+    if (params.file) fd.append('file', params.file)
+    if (params.csvText) fd.append('csvText', params.csvText)
+    fd.append('platform', params.platform || 'douyin')
+    fd.append('accountId', params.accountId || '')
+    fd.append('sourceLabel', params.sourceLabel || 'CSV日明细导入')
+    fd.append('isDemo', String(Boolean(params.isDemo)))
+    return reqJson<ImportBatchPreviewResult>('/v2/attribution/imports/preview', {
+      method: 'POST',
+      body: fd,
+    })
+  },
+
+  commitAttributionBatch: (
+    batchId: string,
+    payload: {
+      idempotencyKey?: string
+      allowUpdates?: boolean
+      resolutions?: Array<{ rowId: string; action: 'commit' | 'skip'; selectedVariantId?: string }>
+    },
+  ) =>
+    reqJson<ImportBatchCommitResult>(`/v2/attribution/imports/${encodeURIComponent(batchId)}/commit`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  undoAttributionBatch: (batchId: string) =>
+    reqJson<ImportBatchUndoResult>(`/v2/attribution/imports/${encodeURIComponent(batchId)}/undo`, {
+      method: 'POST',
+    }),
+
+  listAttributionImportBatches: () => reqJson<ImportBatchSummaryItem[]>('/v2/attribution/imports'),
+
+  // V3.1 人工/渠道确认发布登记
+  listPublications: (videoVariantId?: string) =>
+    reqJson<PublicationRecordItem[]>(
+      `/v2/publications${videoVariantId ? `?videoVariantId=${encodeURIComponent(videoVariantId)}` : ''}`,
+    ),
+
+  confirmPublication: (payload: {
+    videoVariantId: string
+    accountId?: string
+    platform?: string
+    remotePostId?: string
+    publishedAt?: string
+    receiptNote?: string
+  }) =>
+    reqJson<PublicationRecordItem>('/v2/publications/confirm', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // V3.1 离线 180 秒首片演示 & 只换前 3 秒单变量对照实验
+  startOfflineDemo: () =>
+    reqJson<DemoStartResult>('/v2/demo/start', {
+      method: 'POST',
+    }),
+
+  previewExperiment: (payload: {
+    productId: string
+    accountId: string
+    name?: string
+    hookClipIds?: string[]
+    templateId?: 'hookTopBarV2' | 'cleanFullScreenV2' | 'beforeAfterSplitV2'
+    bgmTrackId?: string
+    bgmTone?: 'upbeat' | 'warm' | 'minimal'
+    voiceProvider?: string
+    seed?: number
+    fastPreview?: boolean
+  }) =>
+    reqJson<ExperimentPreviewResult>('/v2/experiments/preview', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  createExperiment: (payload: {
+    productId: string
+    accountId: string
+    name?: string
+    hookClipIds?: string[]
+    templateId?: 'hookTopBarV2' | 'cleanFullScreenV2' | 'beforeAfterSplitV2'
+    bgmTrackId?: string
+    bgmTone?: 'upbeat' | 'warm' | 'minimal'
+    voiceProvider?: string
+    seed?: number
+    budgetCapCny?: number
+    fastPreview?: boolean
+  }) =>
+    reqJson<ExperimentGroupItem>('/v2/experiments', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  listExperiments: () => reqJson<ExperimentGroupItem[]>('/v2/experiments'),
+
+  getExperimentReport: (experimentId: string, minImpressions = 500) =>
+    reqJson<ExperimentReportResult>(
+      `/v2/experiments/${encodeURIComponent(experimentId)}/report?minImpressions=${minImpressions}`,
+    ),
 
   importAttributionCsv: (file: File) => {
     const fd = new FormData()
@@ -315,6 +501,98 @@ export const v2Api = {
       clip: ClipBucketAssetItem | null
       message: string
     }>('/videoModels/generateClip', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // P2 视频角色替换 & 账号专属主播对口型复刻
+  listCharacterSwapProviders: () =>
+    reqJson<CharacterSwapOverview>('/videoModels/characterSwap/providers'),
+
+  saveCharacterSwapConfig: (payload: {
+    providerId: string
+    apiKey?: string
+    apiBase?: string
+    model?: string
+    activate?: boolean
+  }) =>
+    reqJson<CharacterSwapOverview>('/videoModels/characterSwap/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  generateCharacterSwapClip: (payload: {
+    productId: string
+    accountId: string
+    bucketType: BucketType
+    mode: 'lipSync' | 'characterSwap'
+    sourceClipId?: string | null
+    narration?: string
+    prompt?: string
+    providerId?: string
+  }) =>
+    reqJson<{
+      ok: boolean
+      providerUsed: string
+      modelUsed: string
+      mode: string
+      clip: ClipBucketAssetItem
+      message: string
+    }>('/videoModels/characterSwap/generate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // P3 AI 联网搜索爆品与消费者痛点交叉统计
+  listSearchProviders: () => reqJson<SearchProvidersOverview>('/v2/discovery/providers'),
+
+  saveSearchProviderConfig: (payload: {
+    providerId: string
+    apiKey?: string
+    apiBase?: string
+    activate?: boolean
+  }) =>
+    reqJson<SearchProvidersOverview>('/v2/discovery/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  clearSearchProviderConfig: (providerId: string) =>
+    reqJson<SearchProvidersOverview>(`/v2/discovery/config/${encodeURIComponent(providerId)}`, {
+      method: 'DELETE',
+    }),
+
+  listDiscoveryRuns: () => reqJson<TrendDiscoveryRunItem[]>('/v2/discovery/runs'),
+
+  runTrendDiscovery: (payload: {
+    category: string
+    keyword: string
+    priceMin: number
+    priceMax: number
+    manualCorpus?: string
+    providerId?: string
+  }) =>
+    reqJson<TrendDiscoveryRunItem>('/v2/discovery/run', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  adoptDiscoveredProduct: (payload: {
+    title: string
+    category: string
+    price: number
+    commissionRate: number
+    sellingPoints: string[]
+    corePainPoint?: string
+    hookSample?: string
+  }) =>
+    reqJson<{
+      adopted: boolean
+      productId: string
+      productTitle: string
+      aiScore: number
+      breakdownId: string | null
+    }>('/v2/discovery/adopt', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

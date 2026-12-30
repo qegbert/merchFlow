@@ -274,7 +274,17 @@ def evaluateVisualQuality(
         cvRes = _analyzeFramesDeterministicCv(frames)
 
         vlmRes = None
-        if allowExternalVlm and frames:
+        effectiveAllowVlm = allowExternalVlm
+        if effectiveAllowVlm:
+            try:
+                from app.services.toolSettingsService import getSystemToolSettings
+
+                sysCfg = getSystemToolSettings()
+                if not sysCfg.enableVlmVisualCheck or sysCfg.featureFlags.enableOfflineOnlyMode:
+                    effectiveAllowVlm = False
+            except Exception:
+                pass
+        if effectiveAllowVlm and frames:
             cfg = resolveActiveLlmConfig()
             if cfg and cfg.providerId in VISION_MODEL_MAP:
                 vlmRes = _tryCallExternalVlmSync(cfg, frames, productTitle)

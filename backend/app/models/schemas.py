@@ -48,6 +48,7 @@ class ProductResponse(BaseModel):
     aiScore: float
     sellingPoints: list[str]
     status: str
+    isDemo: int = 0
     createdAt: datetime
 
 
